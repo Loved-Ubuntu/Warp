@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Tests every push and pull request. On main it publishes the binaries to the
+# rolling "latest" release; a v* tag publishes a versioned release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt"; exit 1; }
+      - run: go vet ./...
+      - run: go test ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # for git describe
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: "0"
+        run: |
+          VERSION="$(git describe --tags --always --dirty --exclude latest)"
+          go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "dist/warp-linux-$GOARCH" .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: warp-linux-${{ matrix.arch }}
+          path: dist/warp-linux-${{ matrix.arch }}
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Collect binaries
+        run: |
+          mkdir -p dist
+          find artifacts -type f -name 'warp-linux-*' -exec mv -t dist {} +
+          chmod +x dist/*
+          (cd dist && sha256sum warp-linux-* > SHA256SUMS)
+          ls -l dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+            exit 0
+          fi
+          # main: move the "latest" tag to this commit and refresh its release
+          git tag -f latest
+          git push -f origin refs/tags/latest
+          notes="Built from main at ${GITHUB_SHA::7}. Replaced on every push to main."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "Latest build (main)" --notes "$notes" --prerelease
+            gh release upload latest dist/* --clobber
+          else
+            gh release create latest dist/* --title "Latest build (main)" --notes "$notes" --prerelease
+          fi
