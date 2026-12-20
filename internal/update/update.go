@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Loved-Ubuntu and Warp contributors
 
-// Package update pulls the latest source and rebuilds the running binary.
+// Package update replaces the running binary with a newer one: by default the
+// latest release binary (checked against the release's SHA256SUMS), or, in
+// source mode, a fresh build of the latest git source.
 package update
 
 import (
@@ -14,12 +16,23 @@ import (
 	"strings"
 )
 
+// Update methods.
+const (
+	MethodRelease = "release" // download the latest release binary (default)
+	MethodSource  = "source"  // git pull and build with Go
+)
+
 // Options configures an update run.
 type Options struct {
+	Method    string // MethodRelease (default) or MethodSource
 	RepoURL   string
-	Branch    string
-	SourceDir string
-	Out       io.Writer
+	Branch    string // source mode only
+	SourceDir string // source mode only
+	// ReleaseURL is where SHA256SUMS and the binaries are; derived from RepoURL when empty.
+	ReleaseURL string
+	// Exe is the binary to replace; the running executable when empty.
+	Exe string
+	Out io.Writer
 }
 
 // Result describes what the update produced.
@@ -27,17 +40,36 @@ type Result struct {
 	Version   string
 	Binary    string
 	Installed bool
+	UpToDate  bool
 }
 
-// Run clones or pulls the repository, builds it and replaces the current executable.
+// Run updates the binary with the chosen method.
 func Run(o Options) (Result, error) {
+	if o.Out == nil {
+		o.Out = io.Discard
+	}
+	exe := o.Exe
+	if exe == "" {
+		var err error
+		if exe, err = os.Executable(); err != nil {
+			return Result{}, err
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	if o.Method == MethodSource {
+		return runSource(o, exe)
+	}
+	return runRelease(o, exe)
+}
+
+// runSource clones or pulls the repository, builds it and replaces exe.
+func runSource(o Options, exe string) (Result, error) {
 	var res Result
 	out := o.Out
-	if out == nil {
-		out = io.Discard
-	}
 	if _, err := exec.LookPath("git"); err != nil {
-		return res, errors.New("git is not installed")
+		return res, errors.New("git is not installed (needed to update from source); see https://github.com/Loved-Ubuntu/Warp#updating")
 	}
 	goBin, err := findGo()
 	if err != nil {
@@ -85,13 +117,6 @@ func Run(o Options) (Result, error) {
 	v, _ := exec.Command("git", "-C", src, "describe", "--tags", "--always", "--dirty", "--exclude", "latest").Output()
 	res.Version = strings.TrimSpace(string(v))
 
-	exe, err := os.Executable()
-	if err != nil {
-		return res, err
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
-	}
 	writable := dirWritable(filepath.Dir(exe))
 	tmp := exe + ".new"
 	if !writable {
@@ -145,7 +170,7 @@ func findGo() (string, error) {
 			return p, nil
 		}
 	}
-	return "", errors.New("go toolchain not found; install Go from https://go.dev/dl/")
+	return "", errors.New("Go is not installed (needed to update from source); see https://github.com/Loved-Ubuntu/Warp#updating")
 }
 
 func dirWritable(dir string) bool {

@@ -424,7 +424,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.output.failed = true
 			body += "\n" + "Update failed: " + msg.err.Error()
 		} else {
-			body += "\nUpdated to " + msg.res.Version + ". Restart warp to use the new version."
+			if !msg.res.UpToDate {
+				body += "\nUpdated to " + msg.res.Version + ". Restart warp to use the new version."
+			}
 		}
 		m.output.body = body
 		return m, nil
@@ -853,13 +855,17 @@ func (m *Model) openFM(h config.Host) tea.Cmd {
 
 func (m Model) startUpdate() (tea.Model, tea.Cmd) {
 	m.screen = screenOutput
-	m.output = outputView{title: "Updating Warp", running: true,
-		body: "Pulling " + m.cfg.RepoURL() + " and rebuilding…"}
 	opts := update.Options{
+		Method:    m.cfg.Settings.UpdateMethod,
 		RepoURL:   m.cfg.RepoURL(),
 		Branch:    m.cfg.Settings.Branch,
 		SourceDir: m.cfg.SourceDir(),
 	}
+	body := "Downloading the latest release…"
+	if opts.Method == update.MethodSource {
+		body = "Pulling " + opts.RepoURL + " and rebuilding…"
+	}
+	m.output = outputView{title: "Updating Warp", running: true, body: body}
 	return m, func() tea.Msg {
 		var buf bytes.Buffer
 		opts.Out = &buf

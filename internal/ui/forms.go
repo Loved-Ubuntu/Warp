@@ -12,6 +12,7 @@ import (
 
 	"github.com/Loved-Ubuntu/Warp/internal/config"
 	"github.com/Loved-Ubuntu/Warp/internal/sshx"
+	"github.com/Loved-Ubuntu/Warp/internal/update"
 )
 
 // ---------------------------------------------------------------- forms
@@ -212,12 +213,21 @@ func (m *Model) openTunnelForm(existing *config.Tunnel) {
 func (m *Model) openSettingsForm() {
 	s := m.cfg.Settings
 	fields := []*field{
+		choiceField("method", "Update method", "←/→ to change",
+			[]string{"Download the latest release (recommended)", "Build from source (needs git and Go)"},
+			[]string{update.MethodRelease, update.MethodSource}, s.UpdateMethod),
 		textField("repo", "Repository", s.RepoURL, "default "+config.DefaultRepoURL),
-		textField("branch", "Branch", s.Branch, "empty = repository default"),
-		textField("src", "Source dir", s.SourceDir, "default "+config.DefaultSourceDir()),
+		textField("branch", "Branch", s.Branch, "source builds only · empty = repository default"),
+		textField("src", "Source dir", s.SourceDir, "source builds only · default "+config.DefaultSourceDir()),
 	}
 	m.openForm(newForm("Update settings", fields, func(m *Model, f *form) error {
-		m.cfg.Settings = config.Settings{RepoURL: f.get("repo"), Branch: f.get("branch"), SourceDir: f.get("src")}
+		m.cfg.Settings = config.Settings{UpdateMethod: f.get("method"), RepoURL: f.get("repo"),
+			Branch: f.get("branch"), SourceDir: f.get("src")}
+		if m.cfg.Settings.UpdateMethod == update.MethodRelease {
+			if _, err := update.ReleaseURL(m.cfg.RepoURL()); err != nil {
+				return err
+			}
+		}
 		return nil
 	}))
 }

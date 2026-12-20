@@ -32,7 +32,8 @@ Usage:
   warp tunnel list            list tunnels and whether they run
   warp tunnel start <name>    start a tunnel in the background
   warp tunnel stop <name>     stop a tunnel
-  warp update       pull the latest source and rebuild warp
+  warp update       download the latest release (checksum-verified)
+  warp update --source        git pull the source and rebuild instead
   warp version      print the version
 `
 
@@ -82,7 +83,19 @@ func main() {
 		case "tunnel", "tunnels":
 			tunnelCmd(cfg, os.Args[2:])
 		case "update":
+			method := cfg.Settings.UpdateMethod
+			for _, a := range os.Args[2:] {
+				switch a {
+				case "--source":
+					method = update.MethodSource
+				case "--release":
+					method = update.MethodRelease
+				default:
+					fail(fmt.Errorf("unknown option %q (use --source or --release)", a))
+				}
+			}
 			_, err := update.Run(update.Options{
+				Method:    method,
 				RepoURL:   cfg.RepoURL(),
 				Branch:    cfg.Settings.Branch,
 				SourceDir: cfg.SourceDir(),

@@ -101,9 +101,11 @@ func (t Tunnel) Flag() string {
 
 // Settings holds application-level options.
 type Settings struct {
-	RepoURL   string `json:"repo_url,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	SourceDir string `json:"source_dir,omitempty"`
+	// UpdateMethod is "release" (download the latest binary, the default) or "source".
+	UpdateMethod string `json:"update_method,omitempty"`
+	RepoURL      string `json:"repo_url,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	SourceDir    string `json:"source_dir,omitempty"`
 }
 
 // Config is the whole persisted state.

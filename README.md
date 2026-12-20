@@ -19,13 +19,34 @@ curl -fL -o ~/.local/bin/warp https://github.com/Loved-Ubuntu/Warp/releases/down
 chmod +x ~/.local/bin/warp
 ```
 
-Or build from source (needs `git` and Go 1.26+), which also enables `warp update`:
+Or build from source (needs `git` and Go 1.26+, see [Updating](#updating)):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Loved-Ubuntu/Warp/main/install.sh | sh
 ```
 
 Requires OpenSSH 8.4+. Make sure `~/.local/bin` is in your `PATH`.
+
+## Updating
+
+`warp update` (or Settings → Update Warp) downloads the latest release, checks
+it against the release's `SHA256SUMS`, makes sure it runs, and only then
+replaces itself. Nothing else is needed.
+
+`warp update --source` pulls the git source and rebuilds instead, for example
+to run a fork or branch (set them, or make it the default, under Settings →
+Update settings). That needs `git` and Go 1.26+; install whichever is missing:
+
+```sh
+# git (Debian/Ubuntu; use dnf or pacman on other distros)
+command -v git || sudo apt install -y git
+
+# Go, into ~/.local/go (no root needed; use linux-arm64 on ARM)
+command -v go || ~/.local/go/bin/go version 2>/dev/null || {
+  V=$(curl -fsSL "https://go.dev/VERSION?m=text" | head -1)
+  mkdir -p ~/.local && curl -fsSL "https://go.dev/dl/$V.linux-amd64.tar.gz" | tar -C ~/.local -xz
+}
+```
 
 ## Usage
 
@@ -34,7 +55,7 @@ warp                      open the menu
 warp <host>               ssh to a saved host
 warp sftp <host>          file manager for a host
 warp tunnel list|start|stop <name>
-warp update               git pull and rebuild
+warp update [--source]    update to the latest release (or rebuild from source)
 ```
 
 Main keys: `←/→` tabs, `Enter` open, `a`/`e`/`d` add/edit/delete, `f` SFTP,
