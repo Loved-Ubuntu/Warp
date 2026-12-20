@@ -146,12 +146,13 @@ func newModel(cfg *config.Config, version string) Model {
 	m := Model{cfg: cfg, version: version, search: si, running: map[string]bool{}, busy: map[string]bool{}}
 	m.refreshTunnels()
 	if cfg.HasPlaintext() {
-		m.requestUnlock("Your config has passwords saved in plain text. Warp now encrypts them with a master password. "+
-			"Better still: stop using passwords and use an SSH key.", nil,
+		const migrate = "Your config has passwords saved in plain text. Warp now encrypts them with a master password. " +
+			"Better still: stop using passwords and use an SSH key."
+		m.requestUnlock(migrate, nil,
 			func(m *Model) tea.Cmd {
 				m.setStatus("Passwords are still stored in plain text; warp will ask again next time", true)
 				return nil
-			})
+			}, migrate)
 	}
 	return m
 }

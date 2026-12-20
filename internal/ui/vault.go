@@ -37,7 +37,9 @@ func (m *Model) secretFromForm(f *form, key, current, legacy string) (secret, ne
 
 // requestUnlock asks for the master password (creating one if none exists yet),
 // then runs then. cancel runs if the user backs out; nil returns to the main screen.
-func (m *Model) requestUnlock(reason string, then, cancel func(m *Model) tea.Cmd) tea.Cmd {
+// createReason, when given, replaces the default text shown when no master
+// password exists yet.
+func (m *Model) requestUnlock(reason string, then, cancel func(m *Model) tea.Cmd, createReason ...string) tea.Cmd {
 	if m.cfg.Unlocked() {
 		if m.cfg.HasPlaintext() {
 			if err := m.cfg.EncryptPlaintext(); err == nil {
@@ -58,18 +60,25 @@ func (m *Model) requestUnlock(reason string, then, cancel func(m *Model) tea.Cmd
 		}, func(m *Model, f *form) error {
 			pw := rawValue(f, "master")
 			if pw != rawValue(f, "confirm") {
+				resetPasswords(f)
 				return errors.New("the two passwords do not match")
 			}
 			if err := m.cfg.CreateVault(pw); err != nil {
+				resetPasswords(f)
 				return err
 			}
 			return m.afterUnlock()
 		})
+		reason = "Saved passwords are encrypted with a master password. Choose one now: it cannot be recovered if you forget it."
+		if len(createReason) > 0 {
+			reason = createReason[0]
+		}
 	} else {
 		f = newForm("Unlock saved passwords", []*field{
 			passwordField("master", "Master password", "", ""),
 		}, func(m *Model, f *form) error {
 			if err := m.cfg.Unlock(rawValue(f, "master")); err != nil {
+				resetPasswords(f)
 				return err
 			}
 			return m.afterUnlock()
@@ -80,6 +89,14 @@ func (m *Model) requestUnlock(reason string, then, cancel func(m *Model) tea.Cmd
 	f.onCancel = cancel
 	m.openForm(f)
 	return nil
+}
+
+// resetPasswords clears a rejected master password and puts the cursor back.
+func resetPasswords(f *form) {
+	for _, fl := range f.fields {
+		fl.input.SetValue("")
+	}
+	f.setFocus(0)
 }
 
 func (m *Model) afterUnlock() error {

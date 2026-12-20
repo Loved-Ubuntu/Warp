@@ -265,7 +265,7 @@ func (m *Model) submitForm() tea.Cmd {
 				m.form, m.screen = f, screenForm
 				return nil
 			}
-			return m.requestUnlock("Enter your master password to save this password.", func(m *Model) tea.Cmd {
+			return m.requestUnlock("Saving this password needs your master password.", func(m *Model) tea.Cmd {
 				back(m)
 				return m.submitForm()
 			}, back)

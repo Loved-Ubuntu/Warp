@@ -207,6 +207,8 @@ func (f *form) update(msg tea.Msg) (formResult, tea.Cmd) {
 				return formSave, nil
 			case f.focus == f.cancelIdx():
 				return formCancel, nil
+			case f.focus == len(f.fields)-1: // Enter on the last field saves
+				return formSave, nil
 			default:
 				f.setFocus(f.focus + 1)
 				return formContinue, nil

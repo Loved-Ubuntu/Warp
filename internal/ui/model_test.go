@@ -292,3 +292,34 @@ func TestSavePasswordAsksForMasterPassword(t *testing.T) {
 		t.Fatal("ctrl+d did not remove the password")
 	}
 }
+
+func TestUnlockFormEnterAndRetry(t *testing.T) {
+	m := testModel(t)
+	if err := m.cfg.CreateVault("mastermaster"); err != nil {
+		t.Fatal(err)
+	}
+	enc, _ := m.cfg.Encrypt("pw")
+	m.cfg.Hosts[0].Secret = enc
+	m.cfg.Save()
+	cfg, _ := config.Load() // a fresh, locked config, as after a restart
+	m.cfg = cfg
+
+	done := false
+	m.requestUnlock("unlock please", func(m *Model) tea.Cmd { done = true; return nil }, nil)
+	if m.form == nil || m.form.title != "Unlock saved passwords" {
+		t.Fatal("no unlock form")
+	}
+	m = typeText(m, "wrong")
+	m = key(m, tea.KeyEnter) // Enter on the only field submits
+	if m.form == nil || m.form.err == "" {
+		t.Fatal("wrong password not reported")
+	}
+	if v := m.form.field("master").input.Value(); v != "" {
+		t.Fatalf("rejected password left in the field: %q", v)
+	}
+	m = typeText(m, "mastermaster")
+	m = key(m, tea.KeyEnter)
+	if !done || !m.cfg.Unlocked() || m.screen != screenMain {
+		t.Fatalf("not unlocked: done=%v unlocked=%v screen=%d", done, m.cfg.Unlocked(), m.screen)
+	}
+}
