@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 BINARY  := warp
 PREFIX  ?= $(HOME)/.local
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(shell git describe --tags --always --dirty --exclude latest 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: build install test clean

@@ -72,12 +72,17 @@ func Run(o Options) (Result, error) {
 				return res, err
 			}
 		}
+		// CI force-moves the rolling "latest" tag on every push; without --force
+		// git refuses to update the local copy of it and the pull fails.
+		if err := run(out, "", "git", "-C", src, "fetch", "--force", "--tags", "origin"); err != nil {
+			return res, err
+		}
 		if err := run(out, "", "git", "-C", src, "pull", "--ff-only"); err != nil {
 			return res, err
 		}
 	}
 
-	v, _ := exec.Command("git", "-C", src, "describe", "--tags", "--always", "--dirty").Output()
+	v, _ := exec.Command("git", "-C", src, "describe", "--tags", "--always", "--dirty", "--exclude", "latest").Output()
 	res.Version = strings.TrimSpace(string(v))
 
 	exe, err := os.Executable()

@@ -20,6 +20,7 @@ need go
 
 if [ -d "$SRC/.git" ]; then
   echo "Updating $SRC"
+  git -C "$SRC" fetch --force --tags origin # the rolling "latest" tag moves on every push
   git -C "$SRC" pull --ff-only
 else
   echo "Cloning $REPO into $SRC"
@@ -27,7 +28,7 @@ else
   git clone "$REPO" "$SRC"
 fi
 
-VERSION="$(git -C "$SRC" describe --tags --always --dirty 2>/dev/null || echo dev)"
+VERSION="$(git -C "$SRC" describe --tags --always --dirty --exclude latest 2>/dev/null || echo dev)"
 mkdir -p "$BIN_DIR"
 (cd "$SRC" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "$BIN_DIR/warp" .)
 echo "Installed $BIN_DIR/warp ($VERSION)"
