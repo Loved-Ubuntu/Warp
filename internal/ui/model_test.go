@@ -323,3 +323,42 @@ func TestUnlockFormEnterAndRetry(t *testing.T) {
 		t.Fatalf("not unlocked: done=%v unlocked=%v screen=%d", done, m.cfg.Unlocked(), m.screen)
 	}
 }
+
+func TestThemePreviewSaveCancel(t *testing.T) {
+	m := testModel(t)
+	defer applyTheme("")
+	if currentTheme.ID != "purple" {
+		t.Fatalf("default theme %q", currentTheme.ID)
+	}
+	m.openThemeForm()
+	m = key(m, tea.KeyRight) // preview blue
+	if currentTheme.ID != "blue" || buttonActiveStyle.GetBackground() != Themes[1].Fill {
+		t.Fatalf("no live preview: %q", currentTheme.ID)
+	}
+	m = key(m, tea.KeyEsc) // cancel restores
+	if currentTheme.ID != "purple" || m.cfg.Settings.Theme != "" {
+		t.Fatalf("cancel did not restore: %q / %q", currentTheme.ID, m.cfg.Settings.Theme)
+	}
+
+	m.openThemeForm()
+	m = key(m, tea.KeyLeft) // wraps to amber
+	m = key(m, tea.KeyEnter)
+	if currentTheme.ID != "amber" || m.cfg.Settings.Theme != "amber" {
+		t.Fatalf("not saved: %q / %q", currentTheme.ID, m.cfg.Settings.Theme)
+	}
+	reloaded, _ := config.Load()
+	if reloaded.Settings.Theme != "amber" {
+		t.Fatal("theme not persisted")
+	}
+	applyTheme("purple")
+	newModel(reloaded, "test")
+	if currentTheme.ID != "amber" {
+		t.Fatal("theme not applied at start")
+	}
+	// the update settings form must keep the theme
+	m.openSettingsForm()
+	m = key(m, tea.KeyCtrlS)
+	if m.cfg.Settings.Theme != "amber" {
+		t.Fatal("saving update settings lost the theme")
+	}
+}

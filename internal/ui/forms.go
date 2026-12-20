@@ -221,8 +221,10 @@ func (m *Model) openSettingsForm() {
 		textField("src", "Source dir", s.SourceDir, "source builds only · default "+config.DefaultSourceDir()),
 	}
 	m.openForm(newForm("Update settings", fields, func(m *Model, f *form) error {
-		m.cfg.Settings = config.Settings{UpdateMethod: f.get("method"), RepoURL: f.get("repo"),
-			Branch: f.get("branch"), SourceDir: f.get("src")}
+		m.cfg.Settings.UpdateMethod = f.get("method")
+		m.cfg.Settings.RepoURL = f.get("repo")
+		m.cfg.Settings.Branch = f.get("branch")
+		m.cfg.Settings.SourceDir = f.get("src")
 		if m.cfg.Settings.UpdateMethod == update.MethodRelease {
 			if _, err := update.ReleaseURL(m.cfg.RepoURL()); err != nil {
 				return err
@@ -232,8 +234,34 @@ func (m *Model) openSettingsForm() {
 	}))
 }
 
+func (m *Model) openThemeForm() {
+	var labels, ids []string
+	for _, t := range Themes {
+		labels = append(labels, t.Label)
+		ids = append(ids, t.ID)
+	}
+	saved := m.cfg.Settings.Theme
+	f := newForm("Theme", []*field{
+		choiceField("theme", "Colour", "←/→ to preview · enter to keep · esc to cancel", labels, ids, currentTheme.ID),
+	}, func(m *Model, f *form) error {
+		m.cfg.Settings.Theme = f.get("theme")
+		applyTheme(m.cfg.Settings.Theme)
+		m.setStatus("Theme: "+currentTheme.Label, false)
+		return nil
+	})
+	f.onChange = func(f *form) { applyTheme(f.get("theme")) }
+	f.onCancel = func(m *Model) tea.Cmd {
+		applyTheme(saved)
+		return nil
+	}
+	m.openForm(f)
+}
+
 func (m Model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 	res, cmd := m.form.update(msg)
+	if res == formContinue && m.form.onChange != nil {
+		m.form.onChange(m.form)
+	}
 	switch res {
 	case formBrowse:
 		if fl := m.form.focused(); fl != nil {

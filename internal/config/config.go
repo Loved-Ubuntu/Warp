@@ -104,8 +104,10 @@ type Settings struct {
 	// UpdateMethod is "release" (download the latest binary, the default) or "source".
 	UpdateMethod string `json:"update_method,omitempty"`
 	RepoURL      string `json:"repo_url,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	SourceDir    string `json:"source_dir,omitempty"`
+	// Theme is the colour scheme of the interface (see ui.Themes).
+	Theme     string `json:"theme,omitempty"`
+	Branch    string `json:"branch,omitempty"`
+	SourceDir string `json:"source_dir,omitempty"`
 }
 
 // Config is the whole persisted state.

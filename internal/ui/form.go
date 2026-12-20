@@ -118,6 +118,8 @@ type form struct {
 	after func(m *Model) tea.Cmd
 	// onCancel runs instead of returning to the main screen.
 	onCancel func(m *Model) tea.Cmd
+	// onChange runs after every edit, for live previews.
+	onChange func(f *form)
 }
 
 func (f *form) field(key string) *field {

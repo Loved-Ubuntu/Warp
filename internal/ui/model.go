@@ -57,6 +57,7 @@ const (
 	actUpdate = iota
 	actEditSettings
 	actMaster
+	actTheme
 	actAbout
 )
 
@@ -64,6 +65,7 @@ var settingsItems = []struct{ title, desc string }{
 	{"Update Warp", "git pull the source and rebuild this binary"},
 	{"Update settings", "repository URL, branch and source directory"},
 	{"Master password", "create or change the password that encrypts saved passwords"},
+	{"Theme", "colour scheme"},
 	{"About", "version, file locations and security notes"},
 }
 
@@ -143,6 +145,7 @@ func newModel(cfg *config.Config, version string) Model {
 	si.Prompt = ""
 	si.Placeholder = "type to filter…"
 	si.CharLimit = 100
+	applyTheme(cfg.Settings.Theme)
 	m := Model{cfg: cfg, version: version, search: si, running: map[string]bool{}, busy: map[string]bool{}}
 	m.refreshTunnels()
 	if cfg.HasPlaintext() {
@@ -801,6 +804,8 @@ func (m Model) activate() (tea.Model, tea.Cmd) {
 			m.openSettingsForm()
 		case actMaster:
 			return m, m.openMasterPasswordForm()
+		case actTheme:
+			m.openThemeForm()
 		case actAbout:
 			m.screen = screenOutput
 			m.output = outputView{title: "About Warp", body: fmt.Sprintf(
@@ -1195,7 +1200,11 @@ func (m Model) rows() ([]string, string, string) {
 	default:
 		for _, i := range vis {
 			s := settingsItems[i]
-			rows = append(rows, cols(s.title, 22, s.desc, 60))
+			desc := s.desc
+			if i == actTheme {
+				desc = "colour scheme · now " + currentTheme.Label
+			}
+			rows = append(rows, cols(s.title, 22, desc, 60))
 		}
 		return rows, "", ""
 	}

@@ -5,39 +5,83 @@ package ui
 
 import "github.com/charmbracelet/lipgloss"
 
+// Theme is a colour scheme for the interface.
+type Theme struct {
+	ID     string
+	Label  string
+	Accent lipgloss.Color // text and borders on the dark background
+	Fill   lipgloss.Color // background of the logo, active buttons and search
+	Select lipgloss.Color // background of the selected row and active tab
+	OnFill lipgloss.Color // text on Fill and Select, chosen for contrast
+}
+
+// Themes are the colour schemes offered in Settings → Theme; the first is the default.
+var Themes = []Theme{
+	{ID: "purple", Label: "Purple", Accent: "#9B7BFF", Fill: "#7D56F4", Select: "#5A3FC0", OnFill: "#FFFFFF"},
+	{ID: "blue", Label: "Blue", Accent: "#5AAEFF", Fill: "#1F6FD1", Select: "#174F94", OnFill: "#FFFFFF"},
+	{ID: "green", Label: "Green", Accent: "#3DDC84", Fill: "#1E8449", Select: "#145A32", OnFill: "#FFFFFF"},
+	{ID: "amber", Label: "Amber", Accent: "#FFB020", Fill: "#FFB020", Select: "#8A5A00", OnFill: "#1A1A1A"},
+}
+
+// ThemeByID returns the theme with the given id, or the default.
+func ThemeByID(id string) Theme {
+	for _, t := range Themes {
+		if t.ID == id {
+			return t
+		}
+	}
+	return Themes[0]
+}
+
+// Neutral colours, the same in every theme.
 var (
-	colAccent  = lipgloss.Color("#7D56F4")
-	colAccent2 = lipgloss.Color("#5A3FC0")
-	colWhite   = lipgloss.Color("#FFFFFF")
-	colText    = lipgloss.Color("252")
-	colDim     = lipgloss.Color("243")
-	colPanel   = lipgloss.Color("236")
-	colButton  = lipgloss.Color("238")
-	colRed     = lipgloss.Color("#FF5F87")
-	colGreen   = lipgloss.Color("#5FD787")
+	colWhite  = lipgloss.Color("#FFFFFF")
+	colText   = lipgloss.Color("252")
+	colDim    = lipgloss.Color("243")
+	colPanel  = lipgloss.Color("236")
+	colButton = lipgloss.Color("238")
+	colRed    = lipgloss.Color("#FF5F87")
+	colGreen  = lipgloss.Color("#5FD787")
 
-	logoStyle = lipgloss.NewStyle().Bold(true).Foreground(colWhite).Background(colAccent).Padding(0, 1).MarginRight(1)
-
-	tabStyle       = lipgloss.NewStyle().Foreground(colText).Background(colPanel).Padding(0, 2).MarginRight(1)
-	tabActiveStyle = tabStyle.Foreground(colWhite).Background(colAccent2).Bold(true)
-
-	rowStyle         = lipgloss.NewStyle().Foreground(colText)
-	rowSelectedStyle = lipgloss.NewStyle().Foreground(colWhite).Background(colAccent2).Bold(true)
-	dimStyle         = lipgloss.NewStyle().Foreground(colDim)
-	headerStyle      = lipgloss.NewStyle().Foreground(colDim).Bold(true)
-	searchStyle      = lipgloss.NewStyle().Foreground(colWhite).Background(colAccent).Bold(true)
-
-	buttonStyle       = lipgloss.NewStyle().Foreground(colText).Background(colButton).Padding(0, 2)
-	buttonActiveStyle = buttonStyle.Foreground(colWhite).Background(colAccent).Bold(true)
-
-	errStyle = lipgloss.NewStyle().Foreground(colRed)
-	okStyle  = lipgloss.NewStyle().Foreground(colGreen)
-
-	boxStyle   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(colAccent).Padding(1, 2)
-	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(colAccent)
+	rowStyle    = lipgloss.NewStyle().Foreground(colText)
+	dimStyle    = lipgloss.NewStyle().Foreground(colDim)
+	headerStyle = lipgloss.NewStyle().Foreground(colDim).Bold(true)
+	tabStyle    = lipgloss.NewStyle().Foreground(colText).Background(colPanel).Padding(0, 2).MarginRight(1)
+	buttonStyle = lipgloss.NewStyle().Foreground(colText).Background(colButton).Padding(0, 2)
+	errStyle    = lipgloss.NewStyle().Foreground(colRed)
+	okStyle     = lipgloss.NewStyle().Foreground(colGreen)
 
 	labelStyle      = lipgloss.NewStyle().Foreground(colText).Width(16)
-	labelFocusStyle = labelStyle.Foreground(colAccent).Bold(true)
 	inputBoxStyle   = lipgloss.NewStyle().Background(colPanel).Padding(0, 1)
 	inputFocusStyle = inputBoxStyle.Background(colButton)
 )
+
+// Styles that follow the theme; set by applyTheme.
+var (
+	currentTheme      Theme
+	logoStyle         lipgloss.Style
+	tabActiveStyle    lipgloss.Style
+	rowSelectedStyle  lipgloss.Style
+	searchStyle       lipgloss.Style
+	buttonActiveStyle lipgloss.Style
+	boxStyle          lipgloss.Style
+	titleStyle        lipgloss.Style
+	labelFocusStyle   lipgloss.Style
+)
+
+func init() { applyTheme("") }
+
+// applyTheme switches every themed style to the theme with the given id.
+func applyTheme(id string) {
+	t := ThemeByID(id)
+	currentTheme = t
+	logoStyle = lipgloss.NewStyle().Bold(true).Foreground(t.OnFill).Background(t.Fill).Padding(0, 1).MarginRight(1)
+	// Select is dark in every theme, so white text works on it
+	tabActiveStyle = tabStyle.Foreground(colWhite).Background(t.Select).Bold(true)
+	rowSelectedStyle = lipgloss.NewStyle().Foreground(colWhite).Background(t.Select).Bold(true)
+	searchStyle = lipgloss.NewStyle().Foreground(t.OnFill).Background(t.Fill).Bold(true)
+	buttonActiveStyle = buttonStyle.Foreground(t.OnFill).Background(t.Fill).Bold(true)
+	boxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(t.Accent).Padding(1, 2)
+	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(t.Accent)
+	labelFocusStyle = labelStyle.Foreground(t.Accent).Bold(true)
+}
