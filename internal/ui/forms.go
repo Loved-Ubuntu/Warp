@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Loved-Ubuntu/Warp/internal/config"
+	"github.com/Loved-Ubuntu/Warp/internal/sshx"
 )
 
 // ---------------------------------------------------------------- forms
@@ -58,8 +59,8 @@ func (m *Model) openHostForm(existing *config.Host) {
 		if h.Name == "" {
 			h.Name = h.Address
 		}
-		if h.Address == "" {
-			return errors.New("address is required")
+		if err := sshx.ValidateTarget(h.Address, f.get("user")); err != nil {
+			return err
 		}
 		if other := m.cfg.HostByName(h.Name); other != nil && other.ID != h.ID {
 			return fmt.Errorf("a host named %q already exists", h.Name)
@@ -108,6 +109,9 @@ func (m *Model) openProfileForm(existing *config.Profile) {
 		p.Name = f.get("name")
 		if p.Name == "" {
 			return errors.New("name is required")
+		}
+		if err := sshx.ValidateTarget("x", f.get("user")); err != nil {
+			return err
 		}
 		p.User = f.get("user")
 		p.KeyPath = f.get("key")

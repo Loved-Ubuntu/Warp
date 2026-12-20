@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+
+	"github.com/Loved-Ubuntu/Warp/internal/safe"
 )
 
 // Entry is one file or directory in a panel.
@@ -72,6 +74,9 @@ func (localFS) ReadDir(p string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(des))
 	for _, de := range des {
+		if !safe.Name(de.Name()) {
+			continue
+		}
 		fi, err := de.Info()
 		if err != nil {
 			continue
@@ -125,6 +130,11 @@ func (r remoteFS) ReadDir(p string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(fis))
 	for _, fi := range fis {
+		// A hostile server can send names like "x/.." that the sftp library
+		// turns into ".."; using those as paths would escape the target directory.
+		if !safe.Name(fi.Name()) {
+			continue
+		}
 		e := entryFrom(fi)
 		if e.Link {
 			if st, err := r.c.Stat(path.Join(p, fi.Name())); err == nil {

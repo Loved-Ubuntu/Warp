@@ -11,6 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	zone "github.com/lrstanley/bubblezone"
+
+	"github.com/Loved-Ubuntu/Warp/internal/safe"
 )
 
 type fieldKind int
@@ -331,7 +333,7 @@ func (f *form) view() string {
 		zone.Mark("form-cancel", cancel.Render("Cancel")))
 
 	if f.err != "" {
-		b.WriteString("\n\n" + errStyle.Render(f.err))
+		b.WriteString("\n\n" + errStyle.Render(safe.Line(f.err)))
 	}
 	b.WriteString("\n\n" + dimStyle.Render("↑/↓ move · ←/→ change option · ctrl+o browse · ctrl+r show · ctrl+s save · esc cancel"))
 	return boxStyle.Render(b.String())

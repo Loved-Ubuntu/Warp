@@ -5,12 +5,15 @@ package fm
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
+
+	"github.com/Loved-Ubuntu/Warp/internal/safe"
 )
 
 var errCanceled = errors.New("canceled")
@@ -33,6 +36,7 @@ type job struct {
 
 	total   atomic.Int64 // bytes (copy) or items (delete)
 	done    atomic.Int64
+	skipped atomic.Int64 // special files (devices, pipes, sockets) not copied
 	cancel  atomic.Bool
 	started time.Time
 
@@ -54,6 +58,11 @@ func (j *job) Current() string {
 
 func (j *job) run() error {
 	j.started = time.Now()
+	for _, n := range j.names {
+		if !safe.Name(n) {
+			return fmt.Errorf("refusing unsafe file name %q", safe.Line(n))
+		}
+	}
 	switch j.kind {
 	case jobDelete:
 		j.total.Store(int64(len(j.names)))
@@ -89,12 +98,16 @@ func (j *job) measure(p string, depth int) {
 		return
 	}
 	if !e.Dir {
-		j.total.Add(e.Size)
+		if e.Mode.IsRegular() {
+			j.total.Add(e.Size)
+		}
 		return
 	}
 	children, _ := j.src.ReadDir(p)
 	for _, c := range children {
-		j.measure(j.src.Join(p, c.Name), depth+1)
+		if safe.Name(c.Name) {
+			j.measure(j.src.Join(p, c.Name), depth+1)
+		}
 	}
 }
 
@@ -110,6 +123,10 @@ func (j *job) copy(src, dst string, depth int) error {
 		return err
 	}
 	if !e.Dir {
+		if !e.Mode.IsRegular() {
+			j.skipped.Add(1) // reading a device or pipe could hang or never end
+			return nil
+		}
 		return j.copyFile(src, dst, e)
 	}
 	if !exists(j.dst, dst) {
@@ -122,6 +139,9 @@ func (j *job) copy(src, dst string, depth int) error {
 		return err
 	}
 	for _, c := range children {
+		if !safe.Name(c.Name) {
+			return fmt.Errorf("refusing unsafe file name %q in %s", safe.Line(c.Name), safe.Line(src))
+		}
 		if err := j.copy(j.src.Join(src, c.Name), j.dst.Join(dst, c.Name), depth+1); err != nil {
 			return err
 		}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,9 @@ const (
 	// AskpassEnv marks a process started by ssh as Warp's askpass helper.
 	AskpassEnv = "WARP_ASKPASS"
 	secretEnv  = "WARP_ASKPASS_SECRET"
+	// the only prompts the secret may answer are those for this user@host and key
+	targetEnv = "WARP_ASKPASS_TARGET"
+	keyEnv    = "WARP_ASKPASS_KEY"
 )
 
 // Effective is the resolved connection info for a host (without the password).
@@ -85,6 +89,9 @@ func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error)
 		return nil, fmt.Errorf("ssh not found in PATH: %w", err)
 	}
 	e := Resolve(cfg, h)
+	if err := ValidateTarget(h.Address, e.User); err != nil {
+		return nil, err
+	}
 	password, err := cfg.HostPassword(h)
 	if err != nil {
 		return nil, err
@@ -106,7 +113,7 @@ func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error)
 	if e.User != "" {
 		dest = e.User + "@" + dest
 	}
-	args = append(args, dest)
+	args = append(args, "--", dest) // "--": the destination can never be read as an option
 
 	cmd := exec.Command(sshPath, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -121,19 +128,82 @@ func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error)
 			"SSH_ASKPASS_REQUIRE=force",
 			AskpassEnv+"=1",
 			secretEnv+"="+password,
+			targetEnv+"="+effectiveUser(e.User)+"@"+h.Address,
+			keyEnv+"="+keyArg(e.KeyPath),
 		)
 	}
 	return cmd, nil
 }
 
-// Askpass is run when ssh invokes Warp as SSH_ASKPASS. Password and
-// passphrase prompts get the stored secret; anything else (host key
-// confirmation, 2FA codes) is asked on the terminal.
+// ValidateTarget rejects an address or user that ssh could mistake for an
+// option, or that does not form a valid destination.
+func ValidateTarget(address, user string) error {
+	switch {
+	case address == "":
+		return fmt.Errorf("address is required")
+	case strings.HasPrefix(address, "-"):
+		return fmt.Errorf("address may not start with '-'")
+	case strings.ContainsAny(address, " \t\r\n@"):
+		return fmt.Errorf("address may not contain spaces or '@'")
+	case strings.HasPrefix(user, "-"):
+		return fmt.Errorf("username may not start with '-'")
+	case strings.ContainsAny(user, " \t\r\n@"):
+		return fmt.Errorf("username may not contain spaces or '@'")
+	}
+	return nil
+}
+
+func effectiveUser(u string) string {
+	if u != "" {
+		return u
+	}
+	if cu, err := user.Current(); err == nil {
+		return cu.Username
+	}
+	return ""
+}
+
+func keyArg(p string) string {
+	if p == "" {
+		return ""
+	}
+	return config.ExpandHome(p)
+}
+
+// answersSecret reports whether a prompt from ssh is one the saved secret is
+// meant for: the password of exactly user@host, or the passphrase of the
+// configured key. Prompts for other hosts (such as a jump host) never get it.
+func answersSecret(prompt, target, key string) bool {
+	p := strings.ToLower(prompt)
+	t := strings.ToLower(target)
+	if t != "" && t != "@" {
+		if strings.HasPrefix(p, t+"'s password:") { // password authentication
+			return true
+		}
+		if strings.HasPrefix(p, "("+t+") ") && strings.Contains(p, "password") { // keyboard-interactive
+			return true
+		}
+	}
+	if key != "" {
+		k := key
+		if len(k) > 100 { // ssh prints at most 100 characters of the path
+			k = k[:100]
+		}
+		if strings.HasPrefix(prompt, "Enter passphrase for key '"+k+"'") {
+			return true
+		}
+	}
+	return false
+}
+
+// Askpass is run when ssh invokes Warp as SSH_ASKPASS. The saved secret only
+// answers the password prompt of the intended user@host (or the configured
+// key's passphrase); anything else (host key confirmation, 2FA codes, a jump
+// host's password) is asked on the terminal.
 func Askpass(args []string) int {
 	prompt := strings.Join(args, " ")
-	lower := strings.ToLower(prompt)
 	if secret := os.Getenv(secretEnv); secret != "" &&
-		(strings.Contains(lower, "password") || strings.Contains(lower, "passphrase")) {
+		answersSecret(prompt, os.Getenv(targetEnv), os.Getenv(keyEnv)) {
 		fmt.Println(secret)
 		return 0
 	}

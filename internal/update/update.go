@@ -44,6 +44,9 @@ func Run(o Options) (Result, error) {
 		return res, err
 	}
 	src := o.SourceDir
+	if strings.HasPrefix(o.Branch, "-") || strings.HasPrefix(o.RepoURL, "-") {
+		return res, errors.New("repository URL and branch may not start with '-'")
+	}
 
 	if _, err := os.Stat(filepath.Join(src, ".git")); err != nil {
 		if entries, _ := os.ReadDir(src); len(entries) > 0 {
@@ -56,7 +59,7 @@ func Run(o Options) (Result, error) {
 		if o.Branch != "" {
 			args = append(args, "--branch", o.Branch)
 		}
-		args = append(args, o.RepoURL, src)
+		args = append(args, "--", o.RepoURL, src)
 		if err := run(out, "", "git", args...); err != nil {
 			return res, err
 		}

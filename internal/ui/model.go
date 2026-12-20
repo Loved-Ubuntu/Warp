@@ -24,6 +24,7 @@ import (
 	"github.com/Loved-Ubuntu/Warp/internal/config"
 	"github.com/Loved-Ubuntu/Warp/internal/fm"
 	"github.com/Loved-Ubuntu/Warp/internal/remote"
+	"github.com/Loved-Ubuntu/Warp/internal/safe"
 	"github.com/Loved-Ubuntu/Warp/internal/sshx"
 	"github.com/Loved-Ubuntu/Warp/internal/tunnel"
 	"github.com/Loved-Ubuntu/Warp/internal/update"
@@ -197,7 +198,8 @@ func (m *Model) refreshTunnels() {
 	}
 }
 
-func (m *Model) setStatus(s string, isErr bool) { m.status, m.statusErr = s, isErr }
+// setStatus shows a message; it may contain server or ssh output, so it is sanitised.
+func (m *Model) setStatus(s string, isErr bool) { m.status, m.statusErr = safe.Line(s), isErr }
 
 func (m *Model) save() bool {
 	if err := m.cfg.Save(); err != nil {
@@ -1067,7 +1069,7 @@ func (m Model) mainView() string {
 			st = rowSelectedStyle
 			prefix = "▸ "
 		}
-		line := st.Width(m.width).Render(truncate(prefix+rows[i], m.width))
+		line := st.Width(m.width).Render(truncate(prefix+safe.Line(rows[i]), m.width))
 		b.WriteString(zone.Mark(fmt.Sprintf("item-%d", i), line) + "\n")
 		lines++
 	}
@@ -1197,12 +1199,12 @@ func (m Model) confirmView() string {
 	if m.confirm.yes {
 		yes, no = buttonActiveStyle, buttonStyle
 	}
-	return boxStyle.Render(titleStyle.Render("Confirm") + "\n\n" + m.confirm.message + "\n\n" +
+	return boxStyle.Render(titleStyle.Render("Confirm") + "\n\n" + safe.Text(m.confirm.message) + "\n\n" +
 		zone.Mark("confirm-yes", yes.Render("y Yes")) + " " + zone.Mark("confirm-no", no.Render("n No")))
 }
 
 func (m Model) outputView() string {
-	body := m.output.body
+	body := safe.Text(m.output.body) // git and ssh output can contain server-sent text
 	maxLines := m.height - 12
 	if maxLines < 5 {
 		maxLines = 5

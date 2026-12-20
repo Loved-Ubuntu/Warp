@@ -16,6 +16,7 @@ import (
 	zone "github.com/lrstanley/bubblezone"
 
 	"github.com/Loved-Ubuntu/Warp/internal/config"
+	"github.com/Loved-Ubuntu/Warp/internal/safe"
 )
 
 type pickEntry struct {
@@ -91,7 +92,8 @@ func (p *picker) load(selectName string) {
 			continue
 		}
 		e.public = strings.HasSuffix(name, ".pub")
-		e.key = !e.public && looksLikePrivateKey(full)
+		// only peek into regular files: opening a FIFO or device could block forever
+		e.key = !e.public && st.Mode().IsRegular() && looksLikePrivateKey(full)
 		files = append(files, e)
 	}
 	byName := func(s []pickEntry) {
@@ -280,12 +282,12 @@ func (p *picker) view(width, height int) string {
 	}
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("Select private key") + "\n")
-	b.WriteString(dimStyle.Render(truncate(compactHome(p.dir), w)) + "\n\n")
+	b.WriteString(dimStyle.Render(truncate(safe.Line(compactHome(p.dir)), w)) + "\n\n")
 
 	lines := 0
 	for i := p.offset; i < len(p.entries) && i < p.offset+height; i++ {
 		e := p.entries[i]
-		name, tag := e.name, ""
+		name, tag := safe.Line(e.name), ""
 		switch {
 		case e.dir:
 			name += "/"
@@ -312,7 +314,7 @@ func (p *picker) view(width, height int) string {
 
 	b.WriteString("\n")
 	if p.warn != "" {
-		b.WriteString(errStyle.Render(truncate(p.warn, w)))
+		b.WriteString(errStyle.Render(truncate(safe.Line(p.warn), w)))
 	}
 	b.WriteString("\n")
 	hidden := "show hidden"

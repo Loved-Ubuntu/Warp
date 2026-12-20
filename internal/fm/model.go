@@ -17,6 +17,7 @@ import (
 	zone "github.com/lrstanley/bubblezone"
 
 	"github.com/Loved-Ubuntu/Warp/internal/remote"
+	"github.com/Loved-Ubuntu/Warp/internal/safe"
 )
 
 // ---------------------------------------------------------------- panel
@@ -402,6 +403,9 @@ func (m *Model) onJobDone(msg jobDoneMsg) tea.Cmd {
 		m.message("Error", msg.err.Error(), nil)
 	default:
 		m.status = fmt.Sprintf("%s %d item(s) in %s", verb, len(j.names), time.Since(j.started).Round(100*time.Millisecond))
+		if n := j.skipped.Load(); n > 0 {
+			m.status += fmt.Sprintf(" (skipped %d special file(s): devices, pipes or sockets)", n)
+		}
 	}
 	return nil
 }
@@ -791,7 +795,7 @@ func (m *Model) mainView() string {
 	if p := m.panels[m.active]; p.err != "" {
 		status = "error: " + p.err
 	}
-	statusLine := truncate(status, m.width)
+	statusLine := truncate(safe.Line(status), m.width)
 
 	var keys []string
 	for _, f := range fkeys {
@@ -816,7 +820,7 @@ func (m *Model) panelView(i, width int) string {
 	nameW := inner - sizeW - timeW - 2
 
 	var lines []string
-	title := " " + p.fs.Label() + ": " + p.path + " "
+	title := safe.Line(" " + p.fs.Label() + ": " + p.path + " ")
 	if m.active == i {
 		lines = append(lines, sPathAct.Width(inner).Render(truncateLeft(title, inner)))
 	} else {
@@ -830,7 +834,7 @@ func (m *Model) panelView(i, width int) string {
 			continue
 		}
 		e := p.entries[r]
-		name := e.Name
+		name := safe.Line(e.Name)
 		prefix := " "
 		switch {
 		case e.Dir && e.Name != "..":
@@ -884,7 +888,7 @@ func (m *Model) panelView(i, width int) string {
 		}
 		info = fmt.Sprintf("%d marked, %s", n, humanSize(total))
 	} else if e := p.current(); e != nil {
-		info = fmt.Sprintf("%s  %s", e.Mode.String(), e.Name)
+		info = fmt.Sprintf("%s  %s", e.Mode.String(), safe.Line(e.Name))
 	}
 	lines = append(lines, sBase.Width(inner).Render(truncate(info, inner)))
 
@@ -900,7 +904,7 @@ func (m *Model) dialogView() string {
 	}
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(d.title) + "\n\n")
-	b.WriteString(d.text)
+	b.WriteString(safe.Text(d.text))
 	if d.kind == dlgInput {
 		b.WriteString("\n" + lipgloss.NewStyle().Background(cCyan).Foreground(cBlack).Width(52).Render(d.input.View()))
 	}
@@ -950,7 +954,7 @@ func (m *Model) jobView() string {
 		line = fmt.Sprintf("%s / %s%s", humanSize(done), humanSize(total), speed)
 	}
 	body := fmt.Sprintf("%s\n\n%s\n%s %3.0f%%\n%s\n\n%s", lipgloss.NewStyle().Bold(true).Render(title),
-		truncate(j.Current(), barW+6), bar, pct*100, line, zone.Mark("fm-cancel", sBtnAct.Render("[ Cancel ]")))
+		truncate(safe.Line(j.Current()), barW+6), bar, pct*100, line, zone.Mark("fm-cancel", sBtnAct.Render("[ Cancel ]")))
 	return sDlg.Padding(1, 2).Border(lipgloss.NormalBorder()).BorderBackground(sDlg.GetBackground()).Render(body)
 }
 

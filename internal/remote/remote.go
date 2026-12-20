@@ -5,6 +5,8 @@
 package remote
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -109,19 +111,59 @@ func TrustHostKey(e *HostKeyError) error {
 	return err
 }
 
-func hostKeyCallback() (ssh.HostKeyCallback, error) {
+// knownAlgorithms lists the host key algorithms known_hosts has for hostPort, so
+// the server is asked for a key type we can actually verify. Without this, a
+// server with several key types can offer one that is not on record, which
+// looks exactly like a changed (possibly hijacked) host key.
+func knownAlgorithms(check ssh.HostKeyCallback, hostPort string) []string {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil
+	}
+	probe, err := ssh.NewPublicKey(pub) // a fresh key never matches...
+	if err != nil {
+		return nil
+	}
+	var ke *knownhosts.KeyError // ...so the error lists the keys on record
+	if !errors.As(check(hostPort, &net.TCPAddr{IP: net.IPv4zero}, probe), &ke) {
+		return nil
+	}
+	var algos []string
+	seen := map[string]bool{}
+	add := func(a ...string) {
+		for _, x := range a {
+			if !seen[x] {
+				seen[x] = true
+				algos = append(algos, x)
+			}
+		}
+	}
+	for _, k := range ke.Want {
+		switch t := k.Key.Type(); t {
+		case ssh.KeyAlgoRSA:
+			add(ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA)
+		default:
+			add(t)
+		}
+	}
+	return algos
+}
+
+// hostKeyCallback returns the callback used for connecting and the raw
+// known_hosts checker (whose errors still carry the keys on record).
+func hostKeyCallback() (ssh.HostKeyCallback, ssh.HostKeyCallback, error) {
 	p := knownHostsPath()
 	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := os.WriteFile(p, nil, 0o600); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	check, err := knownhosts.New(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		err := check(hostname, remote, key)
@@ -135,7 +177,7 @@ func hostKeyCallback() (ssh.HostKeyCallback, error) {
 			}
 		}
 		return err
-	}, nil
+	}, check, nil
 }
 
 func authMethods(t Target) ([]ssh.AuthMethod, error) {
@@ -209,7 +251,7 @@ func authMethods(t Target) ([]ssh.AuthMethod, error) {
 
 // Dial connects and starts an SFTP session.
 func Dial(t Target) (*Session, error) {
-	hkc, err := hostKeyCallback()
+	hkc, raw, err := hostKeyCallback()
 	if err != nil {
 		return nil, fmt.Errorf("known_hosts: %w", err)
 	}
@@ -218,10 +260,11 @@ func Dial(t Target) (*Session, error) {
 		return nil, err
 	}
 	client, err := ssh.Dial("tcp", t.hostPort(), &ssh.ClientConfig{
-		User:            t.User,
-		Auth:            methods,
-		HostKeyCallback: hkc,
-		Timeout:         15 * time.Second,
+		User:              t.User,
+		Auth:              methods,
+		HostKeyCallback:   hkc,
+		HostKeyAlgorithms: knownAlgorithms(raw, t.hostPort()),
+		Timeout:           15 * time.Second,
 	})
 	if err != nil {
 		var hk *HostKeyError
