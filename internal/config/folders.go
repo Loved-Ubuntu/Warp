@@ -10,8 +10,16 @@ import (
 	"strings"
 )
 
-// Folders group hosts and tunnels in the list. One set of folder names is
-// shared by both, so a folder such as "production" can hold hosts and tunnels.
+// Folders group hosts and tunnels in the list. Hosts and tunnels each have
+// their own folders: a folder made on one tab never shows on the other.
+
+// FolderKind says which list a folder belongs to.
+type FolderKind int
+
+const (
+	HostFolders FolderKind = iota
+	TunnelFolders
+)
 
 // CleanFolderName trims a folder name and checks it.
 func CleanFolderName(name string) (string, error) {
@@ -27,8 +35,31 @@ func CleanFolderName(name string) (string, error) {
 	return name, nil
 }
 
-// FolderNames returns every folder, including ones only referenced by hosts or tunnels, sorted.
-func (c *Config) FolderNames() []string {
+// list returns the stored folder list for a kind, so it can be changed.
+func (c *Config) list(k FolderKind) *[]string {
+	if k == TunnelFolders {
+		return &c.TunnelFolders
+	}
+	return &c.Folders
+}
+
+// memberFolders points at the Folder field of every host or tunnel.
+func (c *Config) memberFolders(k FolderKind) []*string {
+	var out []*string
+	if k == TunnelFolders {
+		for i := range c.Tunnels {
+			out = append(out, &c.Tunnels[i].Folder)
+		}
+		return out
+	}
+	for i := range c.Hosts {
+		out = append(out, &c.Hosts[i].Folder)
+	}
+	return out
+}
+
+// FolderNames returns the folders of one kind, including ones only referenced by members, sorted.
+func (c *Config) FolderNames(k FolderKind) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(n string) {
@@ -37,22 +68,19 @@ func (c *Config) FolderNames() []string {
 			out = append(out, n)
 		}
 	}
-	for _, f := range c.Folders {
+	for _, f := range *c.list(k) {
 		add(f)
 	}
-	for _, h := range c.Hosts {
-		add(h.Folder)
-	}
-	for _, t := range c.Tunnels {
-		add(t.Folder)
+	for _, f := range c.memberFolders(k) {
+		add(*f)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i]) < strings.ToLower(out[j]) })
 	return out
 }
 
 // FolderExists reports whether a folder of that name (case-insensitive) exists.
-func (c *Config) FolderExists(name string) bool {
-	for _, f := range c.FolderNames() {
+func (c *Config) FolderExists(k FolderKind, name string) bool {
+	for _, f := range c.FolderNames(k) {
 		if strings.EqualFold(f, name) {
 			return true
 		}
@@ -61,89 +89,70 @@ func (c *Config) FolderExists(name string) bool {
 }
 
 // AddFolder creates an empty folder.
-func (c *Config) AddFolder(name string) (string, error) {
+func (c *Config) AddFolder(k FolderKind, name string) (string, error) {
 	name, err := CleanFolderName(name)
 	if err != nil {
 		return "", err
 	}
-	if c.FolderExists(name) {
+	if c.FolderExists(k, name) {
 		return "", fmt.Errorf("a folder named %q already exists", name)
 	}
-	c.Folders = append(c.Folders, name)
+	l := c.list(k)
+	*l = append(*l, name)
 	return name, nil
 }
 
-// RenameFolder renames a folder and moves its hosts and tunnels along.
-func (c *Config) RenameFolder(old, name string) (string, error) {
+// RenameFolder renames a folder and moves its members along.
+func (c *Config) RenameFolder(k FolderKind, old, name string) (string, error) {
 	name, err := CleanFolderName(name)
 	if err != nil {
 		return "", err
 	}
-	if !strings.EqualFold(old, name) && c.FolderExists(name) {
+	if !strings.EqualFold(old, name) && c.FolderExists(k, name) {
 		return "", fmt.Errorf("a folder named %q already exists", name)
 	}
-	for i := range c.Folders {
-		if c.Folders[i] == old {
-			c.Folders[i] = name
+	l := c.list(k)
+	found := false
+	for i := range *l {
+		if (*l)[i] == old {
+			(*l)[i], found = name, true
 		}
 	}
-	if !contains(c.Folders, name) {
-		c.Folders = append(c.Folders, name)
+	if !found {
+		*l = append(*l, name)
 	}
-	for i := range c.Hosts {
-		if c.Hosts[i].Folder == old {
-			c.Hosts[i].Folder = name
-		}
-	}
-	for i := range c.Tunnels {
-		if c.Tunnels[i].Folder == old {
-			c.Tunnels[i].Folder = name
+	for _, f := range c.memberFolders(k) {
+		if *f == old {
+			*f = name
 		}
 	}
 	return name, nil
 }
 
-// DeleteFolder removes a folder; its hosts and tunnels stay, outside any folder.
-func (c *Config) DeleteFolder(name string) {
-	out := c.Folders[:0]
-	for _, f := range c.Folders {
+// DeleteFolder removes a folder; its members stay, outside any folder.
+func (c *Config) DeleteFolder(k FolderKind, name string) {
+	l := c.list(k)
+	out := (*l)[:0]
+	for _, f := range *l {
 		if f != name {
 			out = append(out, f)
 		}
 	}
-	c.Folders = out
-	for i := range c.Hosts {
-		if c.Hosts[i].Folder == name {
-			c.Hosts[i].Folder = ""
-		}
-	}
-	for i := range c.Tunnels {
-		if c.Tunnels[i].Folder == name {
-			c.Tunnels[i].Folder = ""
+	*l = out
+	for _, f := range c.memberFolders(k) {
+		if *f == name {
+			*f = ""
 		}
 	}
 }
 
-// FolderMembers counts the hosts and tunnels in a folder.
-func (c *Config) FolderMembers(name string) (hosts, tunnels int) {
-	for _, h := range c.Hosts {
-		if h.Folder == name {
-			hosts++
+// FolderMembers counts the hosts or tunnels in a folder.
+func (c *Config) FolderMembers(k FolderKind, name string) int {
+	n := 0
+	for _, f := range c.memberFolders(k) {
+		if *f == name {
+			n++
 		}
 	}
-	for _, t := range c.Tunnels {
-		if t.Folder == name {
-			tunnels++
-		}
-	}
-	return
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return n
 }

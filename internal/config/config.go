@@ -119,10 +119,12 @@ type Config struct {
 	Hosts    []Host    `json:"hosts"`
 	Profiles []Profile `json:"profiles"`
 	Tunnels  []Tunnel  `json:"tunnels"`
-	// Folders lists folder names, so a folder exists even while it is empty.
-	Folders  []string `json:"folders,omitempty"`
-	Settings Settings `json:"settings"`
-	Vault    *Vault   `json:"vault,omitempty"`
+	// Folders and TunnelFolders list the folder names of each tab, so a
+	// folder exists even while it is empty.
+	Folders       []string `json:"folders,omitempty"`
+	TunnelFolders []string `json:"tunnel_folders,omitempty"`
+	Settings      Settings `json:"settings"`
+	Vault         *Vault   `json:"vault,omitempty"`
 
 	path string
 	key  []byte // derived from the master password; only in memory

@@ -237,6 +237,14 @@ type listRow struct {
 
 func foldersOn(t tabID) bool { return t == tabHosts || t == tabTunnels }
 
+// folderKind is which folders a tab shows.
+func folderKind(t tabID) config.FolderKind {
+	if t == tabTunnels {
+		return config.TunnelFolders
+	}
+	return config.HostFolders
+}
+
 func (m Model) itemTotal(t tabID) int {
 	switch t {
 	case tabHosts:
@@ -285,17 +293,11 @@ func (m Model) listRows(t tabID) []listRow {
 		return out
 	}
 	searching := len(words) > 0
-	for _, name := range m.cfg.FolderNames() {
+	for _, name := range m.cfg.FolderNames(folderKind(t)) {
 		var members []int
 		for i := 0; i < n; i++ {
 			if m.folderOf(t, i) == name {
 				members = append(members, i)
-			}
-		}
-		if len(members) == 0 {
-			// an empty folder shows on both tabs; one used only by the other tab stays out of the way
-			if hosts, tunnels := m.cfg.FolderMembers(name); hosts+tunnels > 0 {
-				continue
 			}
 		}
 		folderHit := searching && match(name)
@@ -1079,13 +1081,16 @@ func (m Model) startUpdate() (tea.Model, tea.Cmd) {
 
 func (m *Model) askDelete() {
 	if name, ok := m.selectedFolder(); ok {
-		hosts, tunnels := m.cfg.FolderMembers(name)
+		kind, what := folderKind(m.tab), "host(s)"
+		if m.tab == tabTunnels {
+			what = "tunnel(s)"
+		}
 		msg := fmt.Sprintf("Delete folder %q?", name)
-		if hosts+tunnels > 0 {
-			msg += fmt.Sprintf("\nIts %d host(s) and %d tunnel(s) are kept, outside any folder.", hosts, tunnels)
+		if n := m.cfg.FolderMembers(kind, name); n > 0 {
+			msg += fmt.Sprintf("\nIts %d %s are kept, outside any folder.", n, what)
 		}
 		m.confirm = &confirmDialog{message: msg, onYes: func(m *Model) tea.Cmd {
-			m.cfg.DeleteFolder(name)
+			m.cfg.DeleteFolder(kind, name)
 			if m.save() {
 				m.setStatus("Deleted folder "+name, false)
 			}

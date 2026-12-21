@@ -33,24 +33,28 @@ func (m *Model) profileChoices() ([]string, []string) {
 	return labels, values
 }
 
-// folderChoices lists "(none)" and every folder for a Folder field.
-func (m *Model) folderChoices() ([]string, []string) {
+// folderChoices lists "(none)" and every folder of a kind for a Folder field.
+func (m *Model) folderChoices(k config.FolderKind) ([]string, []string) {
 	labels, values := []string{"(none)"}, []string{""}
-	for _, f := range m.cfg.FolderNames() {
+	for _, f := range m.cfg.FolderNames(k) {
 		labels = append(labels, f)
 		values = append(values, f)
 	}
 	return labels, values
 }
 
-func (m *Model) folderField(current string) *field {
-	labels, values := m.folderChoices()
+func (m *Model) folderField(k config.FolderKind, current string) *field {
+	labels, values := m.folderChoices(k)
 	return choiceField("folder", "Folder", "←/→ to choose · make folders with n in the list", labels, values, current)
 }
 
 // openFolderForm creates a folder, or renames one when old is set.
 func (m *Model) openFolderForm(old string) {
-	title := "New folder"
+	kind := folderKind(m.tab)
+	title, what := "New folder", "hosts"
+	if m.tab == tabTunnels {
+		what = "tunnels"
+	}
 	if old != "" {
 		title = "Rename folder: " + old
 	}
@@ -60,9 +64,9 @@ func (m *Model) openFolderForm(old string) {
 		var name string
 		var err error
 		if old == "" {
-			name, err = m.cfg.AddFolder(f.get("name"))
+			name, err = m.cfg.AddFolder(kind, f.get("name"))
 		} else {
-			name, err = m.cfg.RenameFolder(old, f.get("name"))
+			name, err = m.cfg.RenameFolder(kind, old, f.get("name"))
 		}
 		if err != nil {
 			return err
@@ -74,7 +78,7 @@ func (m *Model) openFolderForm(old string) {
 		}
 		return nil
 	})
-	f.intro = "Folders group hosts and tunnels. The same folders are used on both tabs."
+	f.intro = "A folder groups " + what + " on this tab."
 	m.openForm(f)
 }
 
@@ -99,7 +103,7 @@ func (m *Model) openHostForm(existing *config.Host, folder string) {
 		keyPathField("key", "SSH key", h.KeyPath, "overrides the profile · ctrl+o or Browse to pick a file"),
 		savedPasswordField("password", "Password", h.Secret != "" || h.LegacyPassword != "", "overrides the profile · "+passwordHint),
 		textField("extra", "Extra ssh args", h.ExtraArgs, "e.g. -A -J bastion"),
-		m.folderField(h.Folder),
+		m.folderField(config.HostFolders, h.Folder),
 	}
 	m.openForm(newForm(title, fields, func(m *Model, f *form) error {
 		h.Name = f.get("name")
@@ -256,7 +260,7 @@ func (m *Model) openTunnelForm(existing *config.Tunnel, folder string) {
 		typeField,
 		choiceField("host", "Through server", "the ssh server the tunnel goes through (←/→ to change)", hostLabels, hostIDs, t.HostID),
 		listen, thost, tport, bind,
-		m.folderField(t.Folder),
+		m.folderField(config.TunnelFolders, t.Folder),
 	}
 	// fromForm reads the fields into a tunnel (without validating).
 	fromForm := func(f *form) config.Tunnel {

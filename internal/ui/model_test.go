@@ -443,7 +443,7 @@ func TestFolders(t *testing.T) {
 	m = press(m, "e")
 	m.form.field("name").input.SetValue("prod")
 	m = key(m, tea.KeyEnter)
-	if m.cfg.HostByName("db1").Folder != "prod" || m.cfg.FolderExists("production") {
+	if m.cfg.HostByName("db1").Folder != "prod" || m.cfg.FolderExists(config.HostFolders, "production") {
 		t.Fatal("rename did not move hosts")
 	}
 
@@ -451,7 +451,7 @@ func TestFolders(t *testing.T) {
 	m.selectFolder(tabHosts, "prod")
 	m = press(m, "d")
 	m = press(m, "y")
-	if m.cfg.FolderExists("prod") || m.cfg.HostByName("db1") == nil || m.cfg.HostByName("db1").Folder != "" {
+	if m.cfg.FolderExists(config.HostFolders, "prod") || m.cfg.HostByName("db1") == nil || m.cfg.HostByName("db1").Folder != "" {
 		t.Fatal("delete folder lost hosts or kept the folder")
 	}
 	reloaded, _ := config.Load()
@@ -495,5 +495,35 @@ func TestNOpensFolderForm(t *testing.T) {
 		if m.form == nil || m.form.title != "New folder" || len(m.form.fields) != 1 {
 			t.Fatalf("%s opened %+v", k, m.form)
 		}
+	}
+}
+
+func TestFoldersSeparatePerTab(t *testing.T) {
+	m := testModel(t)
+	m = press(m, "n") // a host folder, empty
+	m = typeText(m, "servers")
+	m = key(m, tea.KeyEnter)
+	m.cfg.Hosts[0].Folder = "servers"
+	m = key(m, tea.KeyRight) // Tunnels
+	for _, r := range rowTexts(m) {
+		if strings.Contains(r, "servers") {
+			t.Fatalf("host folder shows on the Tunnels tab: %q", rowTexts(m))
+		}
+	}
+	m = press(m, "n")
+	m = typeText(m, "servers") // same name is fine: it is a different list
+	m = key(m, tea.KeyEnter)
+	if m.form != nil {
+		t.Fatalf("tunnel folder not created: %s", m.form.err)
+	}
+	if !m.cfg.FolderExists(config.TunnelFolders, "servers") || len(m.cfg.Folders) != 1 {
+		t.Fatalf("folders: hosts %v tunnels %v", m.cfg.Folders, m.cfg.TunnelFolders)
+	}
+	// deleting the tunnel folder leaves the host folder and its host alone
+	m.selectFolder(tabTunnels, "servers")
+	m = press(m, "d")
+	m = press(m, "y")
+	if m.cfg.FolderExists(config.TunnelFolders, "servers") || !m.cfg.FolderExists(config.HostFolders, "servers") || m.cfg.Hosts[0].Folder != "servers" {
+		t.Fatal("deleting the tunnel folder touched hosts")
 	}
 }
