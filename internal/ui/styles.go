@@ -19,8 +19,14 @@ type Theme struct {
 var Themes = []Theme{
 	{ID: "purple", Label: "Purple", Accent: "#9B7BFF", Fill: "#7D56F4", Select: "#5A3FC0", OnFill: "#FFFFFF"},
 	{ID: "blue", Label: "Blue", Accent: "#5AAEFF", Fill: "#1F6FD1", Select: "#174F94", OnFill: "#FFFFFF"},
+	{ID: "teal", Label: "Teal", Accent: "#2DD4BF", Fill: "#0F766E", Select: "#115E59", OnFill: "#FFFFFF"},
 	{ID: "green", Label: "Green", Accent: "#3DDC84", Fill: "#1E8449", Select: "#145A32", OnFill: "#FFFFFF"},
 	{ID: "amber", Label: "Amber", Accent: "#FFB020", Fill: "#FFB020", Select: "#8A5A00", OnFill: "#1A1A1A"},
+	{ID: "red", Label: "Red", Accent: "#FF6B6B", Fill: "#C62828", Select: "#8E1B1B", OnFill: "#FFFFFF"},
+	{ID: "pink", Label: "Pink", Accent: "#FF79C6", Fill: "#C2185B", Select: "#880E4F", OnFill: "#FFFFFF"},
+	{ID: "mono", Label: "Mono", Accent: "#E0E0E0", Fill: "#D0D0D0", Select: "#4A4A4A", OnFill: "#111111"},
+	// ANSI colour numbers instead of fixed colours: follows the terminal's own palette.
+	{ID: "terminal", Label: "Terminal colours", Accent: "12", Fill: "4", Select: "4", OnFill: "15"},
 }
 
 // ThemeByID returns the theme with the given id, or the default.

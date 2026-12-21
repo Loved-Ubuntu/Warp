@@ -340,7 +340,9 @@ func TestThemePreviewSaveCancel(t *testing.T) {
 	}
 
 	m.openThemeForm()
-	m = key(m, tea.KeyLeft) // wraps to amber
+	for m.form.get("theme") != "amber" {
+		m = key(m, tea.KeyRight)
+	}
 	m = key(m, tea.KeyEnter)
 	if currentTheme.ID != "amber" || m.cfg.Settings.Theme != "amber" {
 		t.Fatalf("not saved: %q / %q", currentTheme.ID, m.cfg.Settings.Theme)
@@ -525,5 +527,18 @@ func TestFoldersSeparatePerTab(t *testing.T) {
 	m = press(m, "y")
 	if m.cfg.FolderExists(config.TunnelFolders, "servers") || !m.cfg.FolderExists(config.HostFolders, "servers") || m.cfg.Hosts[0].Folder != "servers" {
 		t.Fatal("deleting the tunnel folder touched hosts")
+	}
+}
+
+func TestThemesAreComplete(t *testing.T) {
+	seen := map[string]bool{}
+	for _, th := range Themes {
+		if th.ID == "" || th.Label == "" || th.Accent == "" || th.Fill == "" || th.Select == "" || th.OnFill == "" || seen[th.ID] {
+			t.Errorf("incomplete or duplicate theme %+v", th)
+		}
+		seen[th.ID] = true
+	}
+	if ThemeByID("nope").ID != Themes[0].ID {
+		t.Error("unknown theme should fall back to the default")
 	}
 }
