@@ -6,6 +6,7 @@
 package testsshd
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
@@ -36,6 +37,12 @@ func (s *Server) KnownHostsLine() string {
 
 // Start runs a server on 127.0.0.1 that accepts user/password and serves files from root.
 func Start(t testing.TB, user, password, root string) *Server {
+	return StartWithKeys(t, user, password, root)
+}
+
+// StartWithKeys is Start that also accepts public-key logins with any of keys
+// (including security-key types such as sk-ssh-ed25519@openssh.com).
+func StartWithKeys(t testing.TB, user, password, root string, keys ...ssh.PublicKey) *Server {
 	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -51,6 +58,14 @@ func Start(t testing.TB, user, password, root string) *Server {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("bad password")
+		},
+		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			for _, k := range keys {
+				if c.User() == user && bytes.Equal(k.Marshal(), key.Marshal()) {
+					return nil, nil
+				}
+			}
+			return nil, fmt.Errorf("unknown key")
 		},
 	}
 	cfg.AddHostKey(signer)

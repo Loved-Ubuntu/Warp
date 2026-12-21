@@ -6,7 +6,6 @@ package fm
 import (
 	"errors"
 	"fmt"
-	"net"
 	"sort"
 	"strings"
 	"time"
@@ -15,8 +14,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	zone "github.com/lrstanley/bubblezone"
+	"github.com/pkg/sftp"
 
-	"github.com/Loved-Ubuntu/Warp/internal/remote"
 	"github.com/Loved-Ubuntu/Warp/internal/safe"
 )
 
@@ -180,15 +179,9 @@ type dialog struct {
 type state int
 
 const (
-	stConnecting state = iota
-	stReady
+	stReady state = iota
 	stClosed
 )
-
-type dialMsg struct {
-	sess *remote.Session
-	err  error
-}
 
 type jobDoneMsg struct {
 	j   *job
@@ -197,15 +190,13 @@ type jobDoneMsg struct {
 
 type tickMsg struct{}
 
-// ConnectedMsg tells the parent which IP the session used.
-type ConnectedMsg struct{ IP string }
-
 // Model is the file manager. It is embedded in warp's main UI and can also run on its own.
 type Model struct {
-	target   remote.Target
-	sess     *remote.Session
-	state    state
-	attempts int
+	client  *sftp.Client
+	closeFn func()
+	user    string
+	host    string
+	state   state
 
 	width, height int
 	panels        [2]*panel
@@ -215,19 +206,20 @@ type Model struct {
 	status        string
 }
 
-// New starts connecting to the target.
-func New(t remote.Target) (*Model, tea.Cmd) {
-	m := &Model{target: t, active: 0}
-	return m, m.dial()
+// New opens the file manager on an SFTP connection that is already set up.
+// closeFn ends the connection when the file manager closes.
+func New(client *sftp.Client, closeFn func(), user, host string) *Model {
+	m := &Model{client: client, closeFn: closeFn, user: user, host: host}
+	m.panels[0] = newPanel(localFS{})
+	m.panels[1] = newPanel(remoteFS{c: client, label: m.label()})
+	return m
 }
 
-func (m *Model) dial() tea.Cmd {
-	m.state = stConnecting
-	t := m.target
-	return func() tea.Msg {
-		s, err := remote.Dial(t)
-		return dialMsg{sess: s, err: err}
+func (m *Model) label() string {
+	if m.user == "" {
+		return m.host
 	}
+	return m.user + "@" + m.host
 }
 
 // Done reports whether the user closed the file manager.
@@ -238,9 +230,13 @@ func (m *Model) Close() {
 	if m.job != nil {
 		m.job.cancel.Store(true)
 	}
-	if m.sess != nil {
-		m.sess.Close()
-		m.sess = nil
+	if m.client != nil {
+		m.client.Close()
+		m.client = nil
+	}
+	if m.closeFn != nil {
+		m.closeFn()
+		m.closeFn = nil
 	}
 	m.state = stClosed
 }
@@ -289,8 +285,6 @@ func (m *Model) Update(msg tea.Msg) tea.Cmd {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return nil
-	case dialMsg:
-		return m.onDial(msg)
 	case jobDoneMsg:
 		return m.onJobDone(msg)
 	case tickMsg:
@@ -312,12 +306,6 @@ func (m *Model) Update(msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	}
-	if m.state == stConnecting {
-		if k, ok := msg.(tea.KeyMsg); ok && (k.String() == "esc" || k.String() == "q") {
-			return m.quit()
-		}
-		return nil
-	}
 	if m.state != stReady {
 		return nil
 	}
@@ -327,55 +315,6 @@ func (m *Model) Update(msg tea.Msg) tea.Cmd {
 		return m.handleKey(msg.String())
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
-	}
-	return nil
-}
-
-func (m *Model) onDial(msg dialMsg) tea.Cmd {
-	if m.state == stClosed {
-		if msg.sess != nil {
-			msg.sess.Close()
-		}
-		return nil
-	}
-	var hk *remote.HostKeyError
-	var ae *remote.AuthError
-	switch {
-	case msg.err == nil:
-		m.sess = msg.sess
-		m.state = stReady
-		m.panels[0] = newPanel(localFS{})
-		label := m.target.User + "@" + m.target.Name
-		m.panels[1] = newPanel(remoteFS{c: msg.sess.SFTP, label: label})
-		ip := ""
-		if addr, ok := msg.sess.SSH.RemoteAddr().(*net.TCPAddr); ok {
-			ip = addr.IP.String()
-		}
-		return func() tea.Msg { return ConnectedMsg{IP: ip} }
-	case errors.As(msg.err, &hk) && !hk.Mismatch:
-		m.confirm("Unknown host",
-			fmt.Sprintf("The authenticity of %s can't be established.\nKey fingerprint: %s\n\nTrust this host and add it to ~/.ssh/known_hosts?", hk.HostPort, hk.Fingerprint),
-			false,
-			func(m *Model, _ string) tea.Cmd {
-				if err := remote.TrustHostKey(hk); err != nil {
-					m.message("Error", err.Error(), (*Model).quit)
-					return nil
-				}
-				return m.dial()
-			})
-		m.dialog.onClose = (*Model).quit
-	case errors.As(msg.err, &ae) && m.attempts < 3:
-		m.attempts++
-		text := fmt.Sprintf("%s\n\nPassword for %s@%s:", msg.err, m.target.User, m.target.Address)
-		return m.prompt("Password", text, "", true, func(m *Model, v string) tea.Cmd {
-			m.target.Password = v
-			return m.dial()
-		})
-	default:
-		m.message("Connection failed", msg.err.Error(), (*Model).quit)
-	}
-	if m.dialog != nil && m.dialog.onClose == nil {
-		m.dialog.onClose = (*Model).quit
 	}
 	return nil
 }
@@ -766,14 +705,7 @@ func (m *Model) View() string {
 	if m.width == 0 {
 		return ""
 	}
-	var main string
-	if m.state == stConnecting || m.panels[0] == nil {
-		main = lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
-			sDlg.Padding(1, 3).Render(fmt.Sprintf("Connecting to %s@%s:%d …\n\nesc to cancel", m.target.User, m.target.Address, m.target.Port)),
-			lipgloss.WithWhitespaceBackground(cBlue))
-	} else {
-		main = m.mainView()
-	}
+	main := m.mainView()
 	if m.dialog != nil {
 		return overlay(main, m.dialogView(), m.width, m.height)
 	}
@@ -784,7 +716,7 @@ func (m *Model) View() string {
 }
 
 func (m *Model) mainView() string {
-	top := sBar.Width(m.width).Render(truncate(fmt.Sprintf(" warp sftp · %s@%s  —  F5 copy · F6 rename · F7 mkdir · F8 delete · space mark · . hidden", m.target.User, m.target.Name), m.width))
+	top := sBar.Width(m.width).Render(truncate(fmt.Sprintf(" warp sftp · %s  —  F5 copy · F6 rename · F7 mkdir · F8 delete · space mark · . hidden", m.label()), m.width))
 	lw := m.width / 2
 	rw := m.width - lw
 	left := zone.Mark("fm-panel-0", m.panelView(0, lw))

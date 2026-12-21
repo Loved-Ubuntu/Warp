@@ -92,6 +92,24 @@ func TunnelCommand(cfg *config.Config, t config.Tunnel) (*exec.Cmd, error) {
 	return build(cfg, *h, tunnelArgs(t, h.ExtraArgs))
 }
 
+// SFTPCommand runs the host's sftp subsystem over the system ssh, so SFTP
+// works with everything ssh does: ~/.ssh/config, agents, jump hosts and
+// security keys such as a YubiKey. Its stdin and stdout carry SFTP.
+func SFTPCommand(cfg *config.Config, h config.Host) (*exec.Cmd, error) {
+	extra := []string{"-T"} // no terminal on the server
+	if !strings.Contains(strings.ToLower(h.ExtraArgs), "connecttimeout") {
+		extra = append(extra, "-o", "ConnectTimeout=10")
+	}
+	extra = append(extra, "-s") // the command after the destination is a subsystem
+	cmd, err := build(cfg, h, extra)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Args = append(cmd.Args, "sftp")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil // the caller connects pipes
+	return cmd, nil
+}
+
 // CommandLine is the ssh command for a host as a shell command line, for
 // copying. It never contains the saved password and does not need it.
 func CommandLine(cfg *config.Config, h config.Host) (string, error) {

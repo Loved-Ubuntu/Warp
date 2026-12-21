@@ -24,7 +24,6 @@ import (
 	"github.com/Loved-Ubuntu/Warp/internal/clip"
 	"github.com/Loved-Ubuntu/Warp/internal/config"
 	"github.com/Loved-Ubuntu/Warp/internal/fm"
-	"github.com/Loved-Ubuntu/Warp/internal/remote"
 	"github.com/Loved-Ubuntu/Warp/internal/safe"
 	"github.com/Loved-Ubuntu/Warp/internal/sshx"
 	"github.com/Loved-Ubuntu/Warp/internal/tunnel"
@@ -107,7 +106,8 @@ type Model struct {
 
 	fm         *fm.Model
 	fmHostID   string
-	standalone bool // started by `warp sftp`: quit when the file manager closes
+	standalone bool  // started by `warp sftp`: quit when the file manager closes
+	exitErr    error // why a standalone run ended, if it failed
 
 	status    string
 	statusErr bool
@@ -191,8 +191,14 @@ func RunSFTP(cfg *config.Config, version string, h config.Host) error {
 	m.standalone = true
 	cmd := m.openFM(h)
 	p := tea.NewProgram(startModel{m, cmd}, tea.WithAltScreen(), tea.WithMouseCellMotion())
-	_, err := p.Run()
-	return err
+	final, err := p.Run()
+	if err != nil {
+		return err
+	}
+	if s, ok := final.(Model); ok && s.exitErr != nil {
+		return s.exitErr
+	}
+	return nil
 }
 
 // startModel runs an initial command, then hands over to Model.
@@ -540,10 +546,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case lastIPMsg:
 		m.recordIP(msg.hostID, msg.ip)
 		return m, nil
-	case fm.ConnectedMsg:
-		m.recordIP(m.fmHostID, msg.IP)
-		m.markUsed(m.fmHostID)
-		return m, nil
+	case sftpReadyMsg:
+		return m.onSFTPReady(msg)
 	case tunnelMsg:
 		delete(m.busy, msg.id)
 		delete(m.failed, msg.id)
@@ -1067,16 +1071,48 @@ func (m *Model) toggleTunnel(t config.Tunnel) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// openFM connects SFTP through the system ssh. Like a normal connection,
+// warp hands the terminal to ssh while it connects, so ssh can show security
+// key prompts ("touch your key", PIN), ask about the host key or a password.
 func (m *Model) openFM(h config.Host) tea.Cmd {
-	target, err := remote.TargetFor(m.cfg, h)
+	cmd, err := sshx.SFTPCommand(m.cfg, h)
 	if err != nil {
 		m.setStatus(err.Error(), true)
+		if m.standalone {
+			m.exitErr = err
+			return tea.Quit
+		}
 		return nil
 	}
-	f, cmd := fm.New(target)
-	m.fm, m.fmHostID, m.screen = f, h.ID, screenFM
+	m.setStatus("Connecting to "+h.Name+" for SFTP…", false)
+	m.markUsed(h.ID)
+	e := &sftpExec{cmd: cmd, name: h.Name}
+	host := h
+	return tea.Batch(resolve(h), tea.Exec(e, func(err error) tea.Msg {
+		return sftpReadyMsg{exec: e, host: host, err: err}
+	}))
+}
+
+func (m Model) onSFTPReady(msg sftpReadyMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil && msg.err.Error() == "canceled" && !m.standalone {
+		m.setStatus("SFTP to "+msg.host.Name+" canceled", false)
+		return m, nil
+	}
+	if msg.err != nil {
+		m.setStatus("SFTP to "+msg.host.Name+" failed: "+msg.err.Error(), true)
+		if m.standalone {
+			m.exitErr = fmt.Errorf("sftp to %s: %w", msg.host.Name, msg.err)
+			return m, tea.Quit
+		}
+		return m, nil
+	}
+	conn := msg.exec.conn
+	user := sshx.Resolve(m.cfg, msg.host).User
+	f := fm.New(conn.Client, conn.Close, user, msg.host.Name)
+	m.fm, m.fmHostID, m.screen = f, msg.host.ID, screenFM
+	m.setStatus("", false)
 	f.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
-	return tea.Batch(cmd, tea.WindowSize())
+	return m, tea.WindowSize()
 }
 
 func (m Model) startUpdate() (tea.Model, tea.Cmd) {

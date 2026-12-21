@@ -5,7 +5,9 @@ Use the arrow keys and Enter, or click around with the mouse.
 
 - Hosts with reusable credential profiles, connect with Enter
 - Folders for hosts and tunnels; search finds folders and hosts
-- Midnight Commander style SFTP file manager (`f` or Ctrl+Enter)
+- Midnight Commander style SFTP file manager (`f` or Ctrl+Enter), running over
+  your normal `ssh`, so `~/.ssh/config`, agents, jump hosts and security keys
+  such as a YubiKey work just like when you connect
 - Saved `-L`/`-R`/`-D` tunnels that run in the background
 - Copy the exact ssh command of a host or tunnel (`c`)
 - Search with Ctrl+R, last used time and last resolved IP per host
