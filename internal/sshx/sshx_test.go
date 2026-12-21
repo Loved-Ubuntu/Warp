@@ -4,10 +4,15 @@
 package sshx
 
 import (
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/Loved-Ubuntu/Warp/internal/config"
+	"github.com/Loved-Ubuntu/Warp/internal/testsshd"
 )
 
 func TestAnswersSecret(t *testing.T) {
@@ -82,4 +87,75 @@ func TestCommandLine(t *testing.T) {
 	if shellQuote("it's") != `'it'"'"'s'` || shellQuote("~/x") != `'~/x'` {
 		t.Fatal("quoting")
 	}
+}
+
+// connectWithKey runs the exact ssh command warp uses to connect (plus a
+// command, so the test does not need a terminal) against the test server,
+// and the copied command line through a real shell.
+func connectWithKey(t *testing.T, pub ssh.PublicKey, keyPath, extra string) {
+	t.Helper()
+	testsshd.Need(t, "ssh", "sh")
+	srv := testsshd.StartWithKeys(t, "alice", "unused-password", t.TempDir(), pub)
+	cfg := &config.Config{}
+	h := config.Host{ID: "h", Name: "test", Address: srv.Host, Port: srv.Port, User: "alice", KeyPath: keyPath,
+		ExtraArgs: srv.KeyOnlyArgs(t) + " " + extra}
+
+	cmd, err := Command(cfg, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = append(cmd.Args, "warp-test")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran: warp-test") {
+		t.Fatalf("connect: %v\n%s", err, out)
+	}
+
+	line, err := CommandLine(cfg, h) // what "c" copies
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = exec.Command("sh", "-c", line+" warp-copied").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran: warp-copied") {
+		t.Fatalf("copied command: %v\n%s\n%s", err, line, out)
+	}
+}
+
+// TestConnectWithAgentKey: a PIV or OpenPGP YubiKey (key only in an agent).
+func TestConnectWithAgentKey(t *testing.T) {
+	pubPath, pub := testsshd.AgentKey(t)
+	connectWithKey(t, pub, pubPath, "")
+}
+
+// TestConnectWithSecurityKey: a FIDO2 YubiKey (id_ed25519_sk), faked by sk-dummy.
+func TestConnectWithSecurityKey(t *testing.T) {
+	key, pub, opt := testsshd.SecurityKey(t)
+	connectWithKey(t, pub, key, opt)
+}
+
+// TestConnectRefusedWithWrongKey is the control for the tests above: the same
+// setup as TestConnectWithAgentKey (key in the agent, host pointing at its
+// .pub), except the server expects a different key. It must be refused, so
+// the passing tests really depend on the (fake) YubiKey doing the login.
+func TestConnectRefusedWithWrongKey(t *testing.T) {
+	testsshd.Need(t, "ssh", "ssh-keygen")
+	pubPath, _ := testsshd.AgentKey(t) // the "YubiKey" the client has
+	other := filepath.Join(t.TempDir(), "other")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v\n%s", err, out)
+	}
+	srv := testsshd.StartWithKeys(t, "alice", "unused-password", t.TempDir(), testsshd.PublicKey(t, other+".pub"))
+	h := config.Host{ID: "h", Name: "test", Address: srv.Host, Port: srv.Port, User: "alice", KeyPath: pubPath,
+		ExtraArgs: srv.KeyOnlyArgs(t)}
+	cmd, err := Command(&config.Config{}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Args = append(cmd.Args, "warp-test")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Permission denied") {
+		t.Fatalf("login with the wrong key was not refused: %v\n%s", err, out)
+	}
+	t.Logf("refused as expected: %s", strings.TrimSpace(string(out)))
 }

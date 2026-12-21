@@ -104,6 +104,15 @@ func (s *Server) serve(c net.Conn, cfg *ssh.ServerConfig, root string) {
 			}
 			go func() {
 				for r := range creqs {
+					if r.Type == "exec" { // "ssh host <command>": answer so tests see the login worked
+						var p struct{ Command string }
+						ssh.Unmarshal(r.Payload, &p)
+						r.Reply(true, nil)
+						fmt.Fprintf(ch, "ran: %s\n", p.Command)
+						ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+						ch.Close()
+						return
+					}
 					if r.Type == "subsystem" && len(r.Payload) >= 4 && string(r.Payload[4:]) == "sftp" {
 						r.Reply(true, nil)
 						srv, err := sftp.NewServer(ch, sftp.WithServerWorkingDirectory(root))
