@@ -68,14 +68,19 @@ func Command(cfg *config.Config, h config.Host) (*exec.Cmd, error) {
 	return build(cfg, h, nil)
 }
 
-func tunnelArgs(t config.Tunnel) []string {
-	return []string{
-		"-N",
+func tunnelArgs(t config.Tunnel, extraArgs string) []string {
+	args := []string{"-N"}
+	// Give up on unreachable servers instead of hanging; the host's own
+	// "-o ConnectTimeout=..." wins (ssh keeps the first value it sees).
+	if !strings.Contains(strings.ToLower(extraArgs), "connecttimeout") {
+		args = append(args, "-o", "ConnectTimeout=10")
+	}
+	return append(args,
 		"-o", "ExitOnForwardFailure=yes",
 		"-o", "ServerAliveInterval=30",
 		"-o", "ServerAliveCountMax=3",
 		t.Flag(), t.Spec(),
-	}
+	)
 }
 
 // TunnelCommand builds a non-interactive ssh command that only holds a port forward open.
@@ -84,7 +89,7 @@ func TunnelCommand(cfg *config.Config, t config.Tunnel) (*exec.Cmd, error) {
 	if h == nil {
 		return nil, fmt.Errorf("tunnel %q: its host no longer exists", t.Name)
 	}
-	return build(cfg, *h, tunnelArgs(t))
+	return build(cfg, *h, tunnelArgs(t, h.ExtraArgs))
 }
 
 // CommandLine is the ssh command for a host as a shell command line, for
@@ -103,7 +108,7 @@ func TunnelCommandLine(cfg *config.Config, t config.Tunnel) (string, error) {
 	if h == nil {
 		return "", fmt.Errorf("tunnel %q: its host no longer exists", t.Name)
 	}
-	args, err := sshArgs(cfg, *h, tunnelArgs(t))
+	args, err := sshArgs(cfg, *h, tunnelArgs(t, h.ExtraArgs))
 	if err != nil {
 		return "", err
 	}

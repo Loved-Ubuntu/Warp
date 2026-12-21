@@ -125,3 +125,45 @@ func TestStartFailureReportsReason(t *testing.T) {
 	}
 	t.Logf("reason: %v", err)
 }
+
+// TestUnreachableServerIsNotReportedUp: a server that never answers must give
+// an error, not a "running" tunnel with nothing behind it.
+func TestUnreachableServerIsNotReportedUp(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // accepts, never speaks SSH
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	go func() {
+		for {
+			c, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	cfg := &config.Config{Hosts: []config.Host{{ID: "h1", Name: "silent", Address: "127.0.0.1",
+		Port: silent.Addr().(*net.TCPAddr).Port, ExtraArgs: "-o ConnectTimeout=2"}}}
+	listen := freePort(t)
+	tn := config.Tunnel{ID: "t3", Name: "x", HostID: "h1", Type: config.TunnelLocal, BindAddr: "127.0.0.1", ListenPort: listen, TargetPort: 80}
+
+	start := time.Now()
+	err = Start(cfg, tn)
+	if err == nil {
+		Stop("t3")
+		t.Fatal("tunnel to a silent server reported as started")
+	}
+	if took := time.Since(start); took > 15*time.Second {
+		t.Fatalf("took %s to give up", took)
+	}
+	if _, ok := Running("t3"); ok {
+		t.Fatal("reported as running")
+	}
+	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", listen), time.Second); err == nil {
+		c.Close()
+		t.Fatal("local port is open although the tunnel failed")
+	}
+	t.Logf("reason after %s: %v", time.Since(start).Round(100*time.Millisecond), err)
+}
