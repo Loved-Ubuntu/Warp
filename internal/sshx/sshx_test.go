@@ -4,6 +4,7 @@
 package sshx
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Loved-Ubuntu/Warp/internal/config"
@@ -57,5 +58,28 @@ func TestOptionInjectionRejected(t *testing.T) {
 	n := len(cmd.Args)
 	if cmd.Args[n-2] != "--" || cmd.Args[n-1] != "alice@db.example.com" {
 		t.Fatalf("args = %q", cmd.Args)
+	}
+}
+
+func TestCommandLine(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.UpsertProfile(config.Profile{ID: "p", Name: "p", User: "alice", KeyPath: "/home/alice/my keys/id"})
+	h := config.Host{ID: "h", Name: "db", Address: "db.example.com", Port: 2222, ProfileID: "p", ExtraArgs: "-A"}
+	cfg.UpsertHost(h)
+	got, err := CommandLine(cfg, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `ssh -p 2222 -i '/home/alice/my keys/id' -o IdentitiesOnly=yes -A -- alice@db.example.com`
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	tn := config.Tunnel{ID: "t", Name: "pg", HostID: "h", Type: config.TunnelLocal, BindAddr: "127.0.0.1", ListenPort: 15432, TargetHost: "localhost", TargetPort: 5432}
+	got, _ = TunnelCommandLine(cfg, tn)
+	if !strings.Contains(got, " -N ") || !strings.Contains(got, "-L 127.0.0.1:15432:localhost:5432") {
+		t.Fatalf("tunnel: %s", got)
+	}
+	if shellQuote("it's") != `'it'"'"'s'` || shellQuote("~/x") != `'~/x'` {
+		t.Fatal("quoting")
 	}
 }

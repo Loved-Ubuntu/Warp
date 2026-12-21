@@ -4,8 +4,10 @@ A terminal UI for Linux to manage SSH hosts, tunnels and file transfers.
 Use the arrow keys and Enter, or click around with the mouse.
 
 - Hosts with reusable credential profiles, connect with Enter
+- Folders for hosts and tunnels; search finds folders and hosts
 - Midnight Commander style SFTP file manager (`f` or Ctrl+Enter)
 - Saved `-L`/`-R`/`-D` tunnels that run in the background
+- Copy the exact ssh command of a host or tunnel (`c`)
 - Search with Ctrl+R, last used time and last resolved IP per host
 - Saved passwords are encrypted with a master password
 
@@ -54,12 +56,14 @@ command -v go || ~/.local/go/bin/go version 2>/dev/null || {
 warp                      open the menu
 warp <host>               ssh to a saved host
 warp sftp <host>          file manager for a host
+warp cmd <name>           print the ssh command for a host or tunnel
 warp tunnel list|start|stop <name>
 warp update [--source]    update to the latest release (or rebuild from source)
 ```
 
 Main keys: `←/→` tabs, `Enter` open, `a`/`e`/`d` add/edit/delete, `f` SFTP,
-`Ctrl+R` search, `q` quit. In the file manager: `Tab` switch panel, `Space`
+`c` copy ssh command, `N` new folder, `Ctrl+R` search, `q` quit. On a folder,
+`Enter` opens or closes it, `e` renames and `d` deletes it (its hosts stay). In the file manager: `Tab` switch panel, `Space`
 mark, `F5` copy, `F6` rename, `F7` mkdir, `F8` delete, `F10` back.
 
 ## Security

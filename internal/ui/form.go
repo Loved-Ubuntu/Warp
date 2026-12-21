@@ -35,6 +35,25 @@ type field struct {
 	choice           int
 	saved            bool // password field: a password is already saved (never shown)
 	clear            bool // password field: remove the saved password on save
+
+	// Optional: label, hint and visibility that depend on other fields.
+	labelFn func(f *form) string
+	hintFn  func(f *form) string
+	showFn  func(f *form) bool
+}
+
+func (fl *field) labelIn(f *form) string {
+	if fl.labelFn != nil {
+		return fl.labelFn(f)
+	}
+	return fl.label
+}
+
+func (fl *field) hintIn(f *form) string {
+	if fl.hintFn != nil {
+		return fl.hintFn(f)
+	}
+	return fl.hint
 }
 
 func textField(key, label, value, hint string) *field {
@@ -120,6 +139,36 @@ type form struct {
 	onCancel func(m *Model) tea.Cmd
 	// onChange runs after every edit, for live previews.
 	onChange func(f *form)
+	// preview, when set, is drawn under the fields and redrawn on every edit.
+	preview func(f *form) string
+}
+
+// shown reports whether field i is currently visible.
+func (f *form) shown(i int) bool {
+	fl := f.fields[i]
+	return fl.showFn == nil || fl.showFn(f)
+}
+
+// moveFocus moves to the next (delta 1) or previous (-1) visible field or button.
+func (f *form) moveFocus(delta int) {
+	n := len(f.fields) + 2
+	i := f.focus
+	for k := 0; k < n; k++ {
+		i = (i + delta + n) % n
+		if i >= len(f.fields) || f.shown(i) {
+			break
+		}
+	}
+	f.setFocus(i)
+}
+
+func (f *form) lastShown() int {
+	for i := len(f.fields) - 1; i >= 0; i-- {
+		if f.shown(i) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (f *form) field(key string) *field {
@@ -198,10 +247,10 @@ func (f *form) update(msg tea.Msg) (formResult, tea.Cmd) {
 			}
 			return formContinue, nil
 		case "up", "shift+tab":
-			f.setFocus(f.focus - 1)
+			f.moveFocus(-1)
 			return formContinue, nil
 		case "down", "tab":
-			f.setFocus(f.focus + 1)
+			f.moveFocus(1)
 			return formContinue, nil
 		case "enter":
 			switch {
@@ -209,10 +258,10 @@ func (f *form) update(msg tea.Msg) (formResult, tea.Cmd) {
 				return formSave, nil
 			case f.focus == f.cancelIdx():
 				return formCancel, nil
-			case f.focus == len(f.fields)-1: // Enter on the last field saves
+			case f.focus == f.lastShown(): // Enter on the last field saves
 				return formSave, nil
 			default:
-				f.setFocus(f.focus + 1)
+				f.moveFocus(1)
 				return formContinue, nil
 			}
 		case "ctrl+d":
@@ -266,6 +315,9 @@ func (f *form) update(msg tea.Msg) (formResult, tea.Cmd) {
 			return formCancel, nil
 		}
 		for i, fl := range f.fields {
+			if !f.shown(i) {
+				continue
+			}
 			if fl.kind == fieldKeyPath && zone.Get(fmt.Sprintf("browse-%d", i)).InBounds(msg) {
 				f.setFocus(i)
 				return formBrowse, nil
@@ -290,11 +342,14 @@ func (f *form) view() string {
 	}
 
 	for i, fl := range f.fields {
+		if !f.shown(i) {
+			continue
+		}
 		focused := i == f.focus
-		label := labelStyle.Render(fl.label)
+		label := labelStyle.Render(fl.labelIn(f))
 		box := inputBoxStyle
 		if focused {
-			label = labelFocusStyle.Render(fl.label)
+			label = labelFocusStyle.Render(fl.labelIn(f))
 			box = inputFocusStyle
 		}
 		var val string
@@ -322,9 +377,12 @@ func (f *form) view() string {
 	// Only the focused field's hint is shown, to keep the form compact.
 	hint := ""
 	if fl := f.focused(); fl != nil {
-		hint = fl.hint
+		hint = fl.hintIn(f)
 	}
 	b.WriteString(strings.Repeat(" ", 16) + dimStyle.Render(hint) + "\n\n")
+	if f.preview != nil {
+		b.WriteString(f.preview(f) + "\n\n") // the preview wraps its own lines
+	}
 
 	save, cancel := buttonStyle, buttonStyle
 	if f.focus == f.saveIdx() {

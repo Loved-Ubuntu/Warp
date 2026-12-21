@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	zone "github.com/lrstanley/bubblezone"
 
+	"github.com/Loved-Ubuntu/Warp/internal/clip"
 	"github.com/Loved-Ubuntu/Warp/internal/config"
 	"github.com/Loved-Ubuntu/Warp/internal/fm"
 	"github.com/Loved-Ubuntu/Warp/internal/remote"
@@ -89,6 +90,8 @@ type Model struct {
 	searching bool
 	search    textinput.Model
 
+	collapsed [tabCount]map[string]bool // folders closed in the list
+
 	running map[string]bool // tunnel id -> ssh process alive
 	busy    map[string]bool // tunnel id -> start/stop in progress
 
@@ -140,13 +143,21 @@ type tunnelMsg struct {
 
 type refreshMsg struct{}
 
+type copiedMsg struct {
+	title, command, via string
+	err                 error
+}
+
 func newModel(cfg *config.Config, version string) Model {
 	si := textinput.New()
 	si.Prompt = ""
-	si.Placeholder = "type to filter…"
+	si.Placeholder = "name, folder, address, user…"
 	si.CharLimit = 100
 	applyTheme(cfg.Settings.Theme)
 	m := Model{cfg: cfg, version: version, search: si, running: map[string]bool{}, busy: map[string]bool{}}
+	for t := range m.collapsed {
+		m.collapsed[t] = map[string]bool{}
+	}
 	m.refreshTunnels()
 	if cfg.HasPlaintext() {
 		const migrate = "Your config has passwords saved in plain text. Warp now encrypts them with a master password. " +
@@ -215,36 +226,99 @@ func (m *Model) save() bool {
 
 // ---------------------------------------------------------------- list contents
 
-// visible returns the indexes (into the config slices) shown on a tab, after search.
-func (m Model) visible(t tabID) []int {
-	var n int
+// listRow is one line of a list: a folder or an item (host, tunnel, ...).
+type listRow struct {
+	isFolder bool
+	folder   string // folder rows: its name; item rows: the item's folder
+	idx      int    // item rows: index into the config slice
+	shown    int    // folder rows: members listed
+	total    int    // folder rows: members on this tab
+}
+
+func foldersOn(t tabID) bool { return t == tabHosts || t == tabTunnels }
+
+func (m Model) itemTotal(t tabID) int {
 	switch t {
 	case tabHosts:
-		n = len(m.cfg.Hosts)
+		return len(m.cfg.Hosts)
 	case tabTunnels:
-		n = len(m.cfg.Tunnels)
+		return len(m.cfg.Tunnels)
 	case tabProfiles:
-		n = len(m.cfg.Profiles)
+		return len(m.cfg.Profiles)
 	default:
-		n = len(settingsItems)
+		return len(settingsItems)
 	}
+}
+
+func (m Model) folderOf(t tabID, i int) string {
+	switch t {
+	case tabHosts:
+		return m.cfg.Hosts[i].Folder
+	case tabTunnels:
+		return m.cfg.Tunnels[i].Folder
+	}
+	return ""
+}
+
+// listRows builds the rows of a tab. With a search, an item is listed when all
+// words match it (its folder name counts), and a folder whose name matches
+// lists all its members.
+func (m Model) listRows(t tabID) []listRow {
 	words := strings.Fields(strings.ToLower(m.query[t]))
-	out := make([]int, 0, n)
-	for i := 0; i < n; i++ {
-		if len(words) > 0 {
-			hay := strings.ToLower(m.searchText(t, i))
-			match := true
-			for _, w := range words {
-				if !strings.Contains(hay, w) {
-					match = false
-					break
-				}
+	match := func(s string) bool {
+		s = strings.ToLower(s)
+		for _, w := range words {
+			if !strings.Contains(s, w) {
+				return false
 			}
-			if !match {
+		}
+		return true
+	}
+	n := m.itemTotal(t)
+	var out []listRow
+	if !foldersOn(t) {
+		for i := 0; i < n; i++ {
+			if len(words) == 0 || match(m.searchText(t, i)) {
+				out = append(out, listRow{idx: i})
+			}
+		}
+		return out
+	}
+	searching := len(words) > 0
+	for _, name := range m.cfg.FolderNames() {
+		var members []int
+		for i := 0; i < n; i++ {
+			if m.folderOf(t, i) == name {
+				members = append(members, i)
+			}
+		}
+		if len(members) == 0 {
+			// an empty folder shows on both tabs; one used only by the other tab stays out of the way
+			if hosts, tunnels := m.cfg.FolderMembers(name); hosts+tunnels > 0 {
 				continue
 			}
 		}
-		out = append(out, i)
+		folderHit := searching && match(name)
+		var show []int
+		for _, i := range members {
+			if !searching || folderHit || match(m.searchText(t, i)) {
+				show = append(show, i)
+			}
+		}
+		if searching && len(show) == 0 && !folderHit {
+			continue
+		}
+		out = append(out, listRow{isFolder: true, folder: name, shown: len(show), total: len(members)})
+		if searching || !m.collapsed[t][name] {
+			for _, i := range show {
+				out = append(out, listRow{folder: name, idx: i})
+			}
+		}
+	}
+	for i := 0; i < n; i++ {
+		if m.folderOf(t, i) == "" && (!searching || match(m.searchText(t, i))) {
+			out = append(out, listRow{idx: i})
+		}
 	}
 	return out
 }
@@ -253,14 +327,15 @@ func (m Model) searchText(t tabID, i int) string {
 	switch t {
 	case tabHosts:
 		h := m.cfg.Hosts[i]
-		s := h.Name + " " + sshx.Destination(m.cfg, h) + " " + h.LastIP
+		s := h.Name + " " + sshx.Destination(m.cfg, h) + " " + h.LastIP + " " + h.Folder
 		if p := m.cfg.Profile(h.ProfileID); p != nil {
 			s += " " + p.Name
 		}
 		return s
 	case tabTunnels:
 		tn := m.cfg.Tunnels[i]
-		s := tn.Name + " " + tunnelDesc(tn) + " " + tn.Type
+		opens, goes := m.tunnelEnds(tn)
+		s := tn.Name + " " + tunnelKind(tn) + " " + opens + " " + goes + " " + tn.Folder
 		if h := m.cfg.Host(tn.HostID); h != nil {
 			s += " " + h.Name + " " + h.Address
 		}
@@ -271,7 +346,7 @@ func (m Model) searchText(t tabID, i int) string {
 
 func searchable(t tabID) bool { return t == tabHosts || t == tabTunnels }
 
-func (m Model) itemCount(t tabID) int { return len(m.visible(t)) }
+func (m Model) itemCount(t tabID) int { return len(m.listRows(t)) }
 
 func (m Model) listHeight() int {
 	// tabs, search line, column header | list | blank, status, buttons, help
@@ -334,22 +409,59 @@ func (m *Model) stopSearch(clear bool) {
 	}
 }
 
-// selectIndex puts the cursor on config index i of tab t, if it is visible.
+// selectIndex puts the cursor on config index i of tab t, opening its folder if needed.
 func (m *Model) selectIndex(t tabID, i int) {
-	for pos, idx := range m.visible(t) {
-		if idx == i {
+	if foldersOn(t) && i >= 0 && i < m.itemTotal(t) {
+		delete(m.collapsed[t], m.folderOf(t, i))
+	}
+	for pos, r := range m.listRows(t) {
+		if !r.isFolder && r.idx == i {
 			m.cursor[t] = pos
 		}
 	}
 	m.clampCursor()
 }
 
+// selectFolder puts the cursor on a folder row.
+func (m *Model) selectFolder(t tabID, name string) {
+	for pos, r := range m.listRows(t) {
+		if r.isFolder && r.folder == name {
+			m.cursor[t] = pos
+		}
+	}
+	m.clampCursor()
+}
+
+func (m Model) selectedRow(t tabID) (listRow, bool) {
+	rows := m.listRows(t)
+	if c := m.cursor[t]; c >= 0 && c < len(rows) {
+		return rows[c], true
+	}
+	return listRow{}, false
+}
+
+// selectedIndex is the config index of the selected item, or -1 (also on a folder row).
 func (m Model) selectedIndex(t tabID) int {
-	vis := m.visible(t)
-	if c := m.cursor[t]; c >= 0 && c < len(vis) {
-		return vis[c]
+	if r, ok := m.selectedRow(t); ok && !r.isFolder {
+		return r.idx
 	}
 	return -1
+}
+
+// selectedFolder is the name of the selected folder row, if a folder is selected.
+func (m Model) selectedFolder() (string, bool) {
+	if r, ok := m.selectedRow(m.tab); ok && r.isFolder {
+		return r.folder, true
+	}
+	return "", false
+}
+
+// currentFolder is the folder the cursor is in: the selected folder, or the selected item's folder.
+func (m Model) currentFolder() string {
+	if r, ok := m.selectedRow(m.tab); ok && foldersOn(m.tab) {
+		return r.folder
+	}
+	return ""
 }
 
 func (m Model) selectedHost() *config.Host {
@@ -394,6 +506,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case refreshMsg:
 		m.refreshTunnels()
 		return m, refreshTick()
+	case copiedMsg:
+		via := msg.via
+		if via == "terminal" {
+			via = "through your terminal"
+		}
+		note := "Copied to the clipboard (" + via + ")."
+		if msg.err != nil {
+			note = "Could not copy to the clipboard (" + msg.err.Error() + "); select the command above to copy it."
+		}
+		m.screen = screenOutput
+		m.output = outputView{title: msg.title, body: msg.command + "\n\n" + note}
+		return m, nil
 	case sshDoneMsg:
 		m.onSSHDone(msg)
 		return m, nil
@@ -617,6 +741,14 @@ func (m Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.press("sftp")
 		case "s":
 			return m.press("toggle")
+		case " ":
+			if _, ok := m.selectedFolder(); ok {
+				return m.activate()
+			}
+		case "c":
+			return m.press("copy")
+		case "N":
+			return m.press("folder")
 		case "a", "n":
 			return m.press("add")
 		case "e":
@@ -671,14 +803,18 @@ func (m Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) buttons() []button {
 	switch m.tab {
-	case tabHosts:
-		return []button{{"connect", "⏎ Connect"}, {"sftp", "^⏎/f SFTP"}, {"add", "a Add"}, {"edit", "e Edit"}, {"delete", "d Delete"}, {"search", "^R Search"}, {"quit", "q Quit"}}
-	case tabTunnels:
+	case tabHosts, tabTunnels:
+		if _, ok := m.selectedFolder(); ok {
+			return []button{{"connect", "⏎ Open/close"}, {"add", "a Add here"}, {"folder", "N New folder"}, {"edit", "e Rename"}, {"delete", "d Delete folder"}}
+		}
+		if m.tab == tabHosts {
+			return []button{{"connect", "⏎ Connect"}, {"sftp", "f SFTP"}, {"copy", "c Copy cmd"}, {"add", "a Add"}, {"folder", "N Folder"}, {"edit", "e Edit"}, {"delete", "d Delete"}}
+		}
 		label := "⏎ Start"
 		if t := m.selectedTunnel(); t != nil && m.running[t.ID] {
 			label = "⏎ Stop"
 		}
-		return []button{{"toggle", label}, {"add", "a Add"}, {"edit", "e Edit"}, {"delete", "d Delete"}, {"log", "L Log"}, {"search", "^R Search"}, {"quit", "q Quit"}}
+		return []button{{"toggle", label}, {"copy", "c Copy cmd"}, {"add", "a Add"}, {"folder", "N Folder"}, {"edit", "e Edit"}, {"delete", "d Delete"}, {"log", "L Log"}}
 	case tabProfiles:
 		return []button{{"add", "a Add"}, {"edit", "⏎ Edit"}, {"delete", "d Delete"}, {"quit", "q Quit"}}
 	default:
@@ -706,6 +842,12 @@ func (m Model) press(id string) (tea.Model, tea.Cmd) {
 		}
 	case "search":
 		return m, m.startSearch()
+	case "copy":
+		return m, m.copyCommand()
+	case "folder":
+		if foldersOn(m.tab) {
+			m.openFolderForm("")
+		}
 	case "update":
 		return m.startUpdate()
 	case "log":
@@ -723,21 +865,25 @@ func (m Model) press(id string) (tea.Model, tea.Cmd) {
 	case "add":
 		switch m.tab {
 		case tabHosts:
-			m.openHostForm(nil)
+			m.openHostForm(nil, m.currentFolder())
 		case tabTunnels:
-			m.openTunnelForm(nil)
+			m.openTunnelForm(nil, m.currentFolder())
 		case tabProfiles:
 			m.openProfileForm(nil)
 		}
 	case "edit":
+		if name, ok := m.selectedFolder(); ok {
+			m.openFolderForm(name)
+			break
+		}
 		switch m.tab {
 		case tabHosts:
 			if h := m.selectedHost(); h != nil {
-				m.openHostForm(h)
+				m.openHostForm(h, "")
 			}
 		case tabTunnels:
 			if t := m.selectedTunnel(); t != nil {
-				m.openTunnelForm(t)
+				m.openTunnelForm(t, "")
 			}
 		case tabProfiles:
 			if p := m.selectedProfile(); p != nil {
@@ -752,12 +898,19 @@ func (m Model) press(id string) (tea.Model, tea.Cmd) {
 
 func (m Model) activate() (tea.Model, tea.Cmd) {
 	m.stopSearch(false)
+	if name, ok := m.selectedFolder(); ok {
+		if m.query[m.tab] == "" { // while searching, folders are always open
+			m.collapsed[m.tab][name] = !m.collapsed[m.tab][name]
+			m.clampCursor()
+		}
+		return m, nil
+	}
 	switch m.tab {
 	case tabHosts:
 		h := m.selectedHost()
 		if h == nil {
 			if m.query[tabHosts] == "" {
-				m.openHostForm(nil)
+				m.openHostForm(nil, "")
 			}
 			return m, nil
 		}
@@ -785,7 +938,7 @@ func (m Model) activate() (tea.Model, tea.Cmd) {
 		t := m.selectedTunnel()
 		if t == nil {
 			if m.query[tabTunnels] == "" {
-				m.openTunnelForm(nil)
+				m.openTunnelForm(nil, "")
 			}
 			return m, nil
 		}
@@ -822,6 +975,48 @@ func (m Model) activate() (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// copyCommand copies the ssh command of the selected host or tunnel and shows it.
+func (m *Model) copyCommand() tea.Cmd {
+	var line, title string
+	var err error
+	var hasPassword bool
+	switch m.tab {
+	case tabHosts:
+		h := m.selectedHost()
+		if h == nil {
+			m.setStatus("Select a host to copy its ssh command", true)
+			return nil
+		}
+		line, err = sshx.CommandLine(m.cfg, *h)
+		title, hasPassword = "ssh command for "+h.Name, m.cfg.HostHasPassword(*h)
+	case tabTunnels:
+		t := m.selectedTunnel()
+		if t == nil {
+			m.setStatus("Select a tunnel to copy its ssh command", true)
+			return nil
+		}
+		line, err = sshx.TunnelCommandLine(m.cfg, *t)
+		title = "ssh command for tunnel " + t.Name
+		if h := m.cfg.Host(t.HostID); h != nil {
+			hasPassword = m.cfg.HostHasPassword(*h)
+		}
+	default:
+		return nil
+	}
+	if err != nil {
+		m.setStatus(err.Error(), true)
+		return nil
+	}
+	copyText := line
+	if hasPassword {
+		line += "\n\n(The saved password is not part of the command: ssh will ask for it.)"
+	}
+	return func() tea.Msg {
+		via, err := clip.Copy(copyText)
+		return copiedMsg{title: title, command: line, via: via, err: err}
+	}
 }
 
 func (m *Model) toggleTunnel(t config.Tunnel) tea.Cmd {
@@ -883,6 +1078,22 @@ func (m Model) startUpdate() (tea.Model, tea.Cmd) {
 // ---------------------------------------------------------------- confirm
 
 func (m *Model) askDelete() {
+	if name, ok := m.selectedFolder(); ok {
+		hosts, tunnels := m.cfg.FolderMembers(name)
+		msg := fmt.Sprintf("Delete folder %q?", name)
+		if hosts+tunnels > 0 {
+			msg += fmt.Sprintf("\nIts %d host(s) and %d tunnel(s) are kept, outside any folder.", hosts, tunnels)
+		}
+		m.confirm = &confirmDialog{message: msg, onYes: func(m *Model) tea.Cmd {
+			m.cfg.DeleteFolder(name)
+			if m.save() {
+				m.setStatus("Deleted folder "+name, false)
+			}
+			return nil
+		}}
+		m.screen = screenConfirm
+		return
+	}
 	switch m.tab {
 	case tabHosts:
 		h := m.selectedHost()
@@ -1076,12 +1287,15 @@ func (m Model) mainView() string {
 	start := m.offset[m.tab]
 	for i := start; i < len(rows) && i < start+lh; i++ {
 		st := rowStyle
+		if rows[i].folder {
+			st = folderStyle
+		}
 		prefix := "  "
 		if i == m.cursor[m.tab] {
 			st = rowSelectedStyle
-			prefix = "▸ "
+			prefix = "› "
 		}
-		line := st.Width(m.width).Render(truncate(prefix+safe.Line(rows[i]), m.width))
+		line := st.Width(m.width).Render(truncate(prefix+safe.Line(rows[i].text), m.width))
 		b.WriteString(zone.Mark(fmt.Sprintf("item-%d", i), line) + "\n")
 		lines++
 	}
@@ -1102,9 +1316,9 @@ func (m Model) mainView() string {
 		btns = append(btns, zone.Mark("btn-"+bt.id, buttonStyle.Render(bt.label)), " ")
 	}
 	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, btns...) + "\n")
-	help := "←/→ tabs · ↑/↓ select · enter open · click to select, click again to open"
+	help := "←/→ tabs · ↑/↓ select · enter open · click to select, click again to open · q quit"
 	if searchable(m.tab) {
-		help = "←/→ tabs · ↑/↓ select · enter open · ctrl+r search · click to select, again to open"
+		help = "←/→ tabs · ↑/↓ select · ctrl+r search hosts & folders · click twice to open · q quit"
 	}
 	b.WriteString(dimStyle.Render(truncate(help, m.width)))
 	return b.String()
@@ -1120,10 +1334,33 @@ func (m Model) runningCount() int {
 	return n
 }
 
-func tunnelDesc(t config.Tunnel) string {
-	bind := t.BindAddr
-	if bind == "" {
-		bind = "localhost"
+// tunnelKind names a tunnel type in plain words.
+func tunnelKind(t config.Tunnel) string {
+	switch t.Type {
+	case config.TunnelRemote:
+		return "to this PC"
+	case config.TunnelDynamic:
+		return "SOCKS proxy"
+	default:
+		return "to server"
+	}
+}
+
+func showBind(b string) string {
+	switch b {
+	case "", "127.0.0.1", "localhost", "::1":
+		return "localhost"
+	case "0.0.0.0", "*", "::":
+		return "all interfaces"
+	}
+	return b
+}
+
+// tunnelEnds says where a tunnel opens a port and where connections to it end up.
+func (m Model) tunnelEnds(t config.Tunnel) (opens, goes string) {
+	via := "(missing host)"
+	if h := m.cfg.Host(t.HostID); h != nil {
+		via = h.Name
 	}
 	target := t.TargetHost
 	if target == "" {
@@ -1131,24 +1368,63 @@ func tunnelDesc(t config.Tunnel) string {
 	}
 	switch t.Type {
 	case config.TunnelRemote:
-		return fmt.Sprintf("R remote %s:%d → %s:%d", bind, t.ListenPort, target, t.TargetPort)
+		opens = fmt.Sprintf("%s:%d", via, t.ListenPort)
+		if b := showBind(t.BindAddr); b != "localhost" {
+			opens = fmt.Sprintf("%s %s:%d", via, b, t.ListenPort)
+		}
+		return opens, fmt.Sprintf("%s:%d via this PC", target, t.TargetPort)
 	case config.TunnelDynamic:
-		return fmt.Sprintf("D SOCKS %s:%d", bind, t.ListenPort)
+		return fmt.Sprintf("%s:%d", showBind(t.BindAddr), t.ListenPort), "anywhere, via " + via
 	default:
-		return fmt.Sprintf("L %s:%d → %s:%d", bind, t.ListenPort, target, t.TargetPort)
+		return fmt.Sprintf("%s:%d", showBind(t.BindAddr), t.ListenPort),
+			fmt.Sprintf("%s:%d via %s", target, t.TargetPort, via)
 	}
 }
 
-// rows returns the plain-text rows for the current tab, a column header and an empty-state message.
-func (m Model) rows() ([]string, string, string) {
-	var rows []string
-	vis := m.visible(m.tab)
+// rowText is a rendered list line.
+type rowText struct {
+	text   string
+	folder bool
+}
+
+// rows returns the lines of the current tab, a column header and an empty-state message.
+func (m Model) rows() ([]rowText, string, string) {
+	var out []rowText
+	list := m.listRows(m.tab)
+	folderLine := func(r listRow, what string) rowText {
+		arrow := "▾"
+		if m.collapsed[m.tab][r.folder] && m.query[m.tab] == "" {
+			arrow = "▸"
+		}
+		noun := what
+		if r.total == 1 {
+			noun = strings.TrimSuffix(what, "s")
+		}
+		count := fmt.Sprintf("%d %s", r.total, noun)
+		switch {
+		case r.total == 0:
+			count = "empty"
+		case r.shown != r.total && m.query[m.tab] != "":
+			count = fmt.Sprintf("%d of %d %s", r.shown, r.total, what)
+		}
+		return rowText{text: arrow + " " + r.folder + "  ·  " + count, folder: true}
+	}
+	indent := func(r listRow, name string) string {
+		if r.folder != "" {
+			return "   " + name
+		}
+		return name
+	}
 	switch m.tab {
 	case tabHosts:
 		nw, dw, pw, iw, uw := m.hostColumns()
 		now := time.Now()
-		for _, i := range vis {
-			h := m.cfg.Hosts[i]
+		for _, r := range list {
+			if r.isFolder {
+				out = append(out, folderLine(r, "hosts"))
+				continue
+			}
+			h := m.cfg.Hosts[r.idx]
 			prof := ""
 			if p := m.cfg.Profile(h.ProfileID); p != nil {
 				prof = p.Name
@@ -1160,31 +1436,33 @@ func (m Model) rows() ([]string, string, string) {
 			if lastIP == "" {
 				lastIP = "-"
 			}
-			rows = append(rows, cols(h.Name, nw, sshx.Destination(m.cfg, h), dw, prof, pw, lastIP, iw, ago(h.LastUsed, now), uw))
+			out = append(out, rowText{text: cols(indent(r, h.Name), nw, sshx.Destination(m.cfg, h), dw, prof, pw, lastIP, iw, ago(h.LastUsed, now), uw)})
 		}
-		return rows, "  " + cols("NAME", nw, "DESTINATION", dw, "PROFILE", pw, "LAST IP", iw, "LAST USED", uw),
-			"No hosts yet. Press a (or click Add) to create one."
+		return out, "  " + cols("NAME", nw, "DESTINATION", dw, "PROFILE", pw, "LAST IP", iw, "LAST USED", uw),
+			"No hosts yet. Press a (or click Add) to create one, or N for a folder."
 	case tabTunnels:
-		for _, i := range vis {
-			t := m.cfg.Tunnels[i]
-			state := "○ stopped"
+		ow := 24
+		for _, r := range list {
+			if r.isFolder {
+				out = append(out, folderLine(r, "tunnels"))
+				continue
+			}
+			t := m.cfg.Tunnels[r.idx]
+			state := "○ off"
 			switch {
 			case m.busy[t.ID]:
-				state = "… working"
+				state = "… wait"
 			case m.running[t.ID]:
-				state = "● running"
+				state = "● on"
 			}
-			via := "(missing host)"
-			if h := m.cfg.Host(t.HostID); h != nil {
-				via = h.Name
-			}
-			rows = append(rows, cols(state, 12, t.Name, 20, tunnelDesc(t), 42, via, 20))
+			opens, goes := m.tunnelEnds(t)
+			out = append(out, rowText{text: cols(indent(r, t.Name), 20, state, 8, tunnelKind(t), 13, opens, ow) + "→ " + goes})
 		}
-		return rows, "  " + cols("STATE", 12, "NAME", 20, "FORWARD", 42, "VIA HOST", 20),
-			"No tunnels yet. Press a (or click Add) to create one."
+		return out, "  " + cols("NAME", 20, "STATE", 8, "TYPE", 13, "OPENS AT", ow) + "  GOES TO",
+			"No tunnels yet. Press a (or click Add) to create one, or N for a folder."
 	case tabProfiles:
-		for _, i := range vis {
-			p := m.cfg.Profiles[i]
+		for _, r := range list {
+			p := m.cfg.Profiles[r.idx]
 			auth := []string{}
 			if p.KeyPath != "" {
 				auth = append(auth, "key "+p.KeyPath)
@@ -1193,20 +1471,20 @@ func (m Model) rows() ([]string, string, string) {
 				auth = append(auth, "password")
 			}
 			used := fmt.Sprintf("%d host(s)", m.cfg.HostsUsing(p.ID))
-			rows = append(rows, cols(p.Name, 20, p.User, 16, strings.Join(auth, " + "), 40)+used)
+			out = append(out, rowText{text: cols(p.Name, 20, p.User, 16, strings.Join(auth, " + "), 40) + used})
 		}
-		return rows, "  " + cols("NAME", 20, "USER", 16, "AUTH", 40) + "USED BY",
+		return out, "  " + cols("NAME", 20, "USER", 16, "AUTH", 40) + "USED BY",
 			"No profiles yet. Profiles hold a username, key and/or password you can reuse across hosts."
 	default:
-		for _, i := range vis {
-			s := settingsItems[i]
-			desc := s.desc
-			if i == actTheme {
+		for _, r := range list {
+			si := settingsItems[r.idx]
+			desc := si.desc
+			if r.idx == actTheme {
 				desc = "colour scheme · now " + currentTheme.Label
 			}
-			rows = append(rows, cols(s.title, 22, desc, 60))
+			out = append(out, rowText{text: cols(si.title, 22, desc, 60)})
 		}
-		return rows, "", ""
+		return out, "", ""
 	}
 }
 

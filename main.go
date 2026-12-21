@@ -28,6 +28,7 @@ Usage:
   warp              open the interactive menu
   warp <host>       connect to a saved host by name
   warp sftp <host>  open the two-panel file manager for a host
+  warp cmd <name>   print the ssh command for a host or tunnel
   warp list         list saved hosts
   warp tunnel list            list tunnels and whether they run
   warp tunnel start <name>    start a tunnel in the background
@@ -80,6 +81,23 @@ func main() {
 			if err := ui.RunSFTP(cfg, version, *h); err != nil {
 				fail(err)
 			}
+		case "cmd":
+			if len(os.Args) < 3 {
+				fail(errors.New("usage: warp cmd <host or tunnel>"))
+			}
+			var line string
+			var err error
+			if h := cfg.HostByName(os.Args[2]); h != nil {
+				line, err = sshx.CommandLine(cfg, *h)
+			} else if t := cfg.TunnelByName(os.Args[2]); t != nil {
+				line, err = sshx.TunnelCommandLine(cfg, *t)
+			} else {
+				err = fmt.Errorf("no host or tunnel named %q", os.Args[2])
+			}
+			if err != nil {
+				fail(err)
+			}
+			fmt.Println(line)
 		case "tunnel", "tunnels":
 			tunnelCmd(cfg, os.Args[2:])
 		case "update":

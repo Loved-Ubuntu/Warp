@@ -45,6 +45,8 @@ type Host struct {
 	// LegacyPassword: see Profile.LegacyPassword.
 	LegacyPassword string `json:"password,omitempty"`
 	ExtraArgs      string `json:"extra_args,omitempty"`
+	// Folder groups the host in the list (empty: no folder).
+	Folder string `json:"folder,omitempty"`
 	// LastIP is the address a DNS name resolved to on the last connection.
 	LastIP string `json:"last_ip,omitempty"`
 	// LastUsed is when warp last connected to the host (unix seconds).
@@ -68,6 +70,8 @@ type Tunnel struct {
 	ListenPort int    `json:"listen_port"`
 	TargetHost string `json:"target_host,omitempty"`
 	TargetPort int    `json:"target_port,omitempty"`
+	// Folder groups the tunnel in the list (empty: no folder).
+	Folder string `json:"folder,omitempty"`
 }
 
 // Spec renders the forward in ssh's -L/-R/-D syntax.
@@ -115,8 +119,10 @@ type Config struct {
 	Hosts    []Host    `json:"hosts"`
 	Profiles []Profile `json:"profiles"`
 	Tunnels  []Tunnel  `json:"tunnels"`
-	Settings Settings  `json:"settings"`
-	Vault    *Vault    `json:"vault,omitempty"`
+	// Folders lists folder names, so a folder exists even while it is empty.
+	Folders  []string `json:"folders,omitempty"`
+	Settings Settings `json:"settings"`
+	Vault    *Vault   `json:"vault,omitempty"`
 
 	path string
 	key  []byte // derived from the master password; only in memory

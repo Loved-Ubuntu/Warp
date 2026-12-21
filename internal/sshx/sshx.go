@@ -68,35 +68,54 @@ func Command(cfg *config.Config, h config.Host) (*exec.Cmd, error) {
 	return build(cfg, h, nil)
 }
 
+func tunnelArgs(t config.Tunnel) []string {
+	return []string{
+		"-N",
+		"-o", "ExitOnForwardFailure=yes",
+		"-o", "ServerAliveInterval=30",
+		"-o", "ServerAliveCountMax=3",
+		t.Flag(), t.Spec(),
+	}
+}
+
 // TunnelCommand builds a non-interactive ssh command that only holds a port forward open.
 func TunnelCommand(cfg *config.Config, t config.Tunnel) (*exec.Cmd, error) {
 	h := cfg.Host(t.HostID)
 	if h == nil {
 		return nil, fmt.Errorf("tunnel %q: its host no longer exists", t.Name)
 	}
-	return build(cfg, *h, []string{
-		"-N",
-		"-o", "ExitOnForwardFailure=yes",
-		"-o", "ServerAliveInterval=30",
-		"-o", "ServerAliveCountMax=3",
-		t.Flag(), t.Spec(),
-	})
+	return build(cfg, *h, tunnelArgs(t))
 }
 
-func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error) {
-	sshPath, err := exec.LookPath("ssh")
+// CommandLine is the ssh command for a host as a shell command line, for
+// copying. It never contains the saved password and does not need it.
+func CommandLine(cfg *config.Config, h config.Host) (string, error) {
+	args, err := sshArgs(cfg, h, nil)
 	if err != nil {
-		return nil, fmt.Errorf("ssh not found in PATH: %w", err)
+		return "", err
 	}
+	return shellJoin(append([]string{"ssh"}, args...)), nil
+}
+
+// TunnelCommandLine is CommandLine for a tunnel.
+func TunnelCommandLine(cfg *config.Config, t config.Tunnel) (string, error) {
+	h := cfg.Host(t.HostID)
+	if h == nil {
+		return "", fmt.Errorf("tunnel %q: its host no longer exists", t.Name)
+	}
+	args, err := sshArgs(cfg, *h, tunnelArgs(t))
+	if err != nil {
+		return "", err
+	}
+	return shellJoin(append([]string{"ssh"}, args...)), nil
+}
+
+// sshArgs is everything after "ssh" for host h.
+func sshArgs(cfg *config.Config, h config.Host, extra []string) ([]string, error) {
 	e := Resolve(cfg, h)
 	if err := ValidateTarget(h.Address, e.User); err != nil {
 		return nil, err
 	}
-	password, err := cfg.HostPassword(h)
-	if err != nil {
-		return nil, err
-	}
-
 	var args []string
 	if e.Port != 22 {
 		args = append(args, "-p", strconv.Itoa(e.Port))
@@ -104,7 +123,7 @@ func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error)
 	if e.KeyPath != "" {
 		args = append(args, "-i", config.ExpandHome(e.KeyPath), "-o", "IdentitiesOnly=yes")
 	}
-	if password != "" {
+	if cfg.HostHasPassword(h) {
 		args = append(args, "-o", "NumberOfPasswordPrompts=1")
 	}
 	args = append(args, extra...)
@@ -113,7 +132,23 @@ func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error)
 	if e.User != "" {
 		dest = e.User + "@" + dest
 	}
-	args = append(args, "--", dest) // "--": the destination can never be read as an option
+	return append(args, "--", dest), nil // "--": the destination can never be read as an option
+}
+
+func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error) {
+	sshPath, err := exec.LookPath("ssh")
+	if err != nil {
+		return nil, fmt.Errorf("ssh not found in PATH: %w", err)
+	}
+	args, err := sshArgs(cfg, h, extra)
+	if err != nil {
+		return nil, err
+	}
+	password, err := cfg.HostPassword(h)
+	if err != nil {
+		return nil, err
+	}
+	e := Resolve(cfg, h)
 
 	cmd := exec.Command(sshPath, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -133,6 +168,32 @@ func build(cfg *config.Config, h config.Host, extra []string) (*exec.Cmd, error)
 		)
 	}
 	return cmd, nil
+}
+
+// shellJoin quotes args so the line can be pasted into a POSIX shell.
+func shellJoin(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		out[i] = shellQuote(a)
+	}
+	return strings.Join(out, " ")
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@%+=:,./_-~", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe && !strings.HasPrefix(s, "~") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
 // ValidateTarget rejects an address or user that ssh could mistake for an

@@ -67,6 +67,7 @@ var (
 	boxStyle          lipgloss.Style
 	titleStyle        lipgloss.Style
 	labelFocusStyle   lipgloss.Style
+	folderStyle       lipgloss.Style
 )
 
 func init() { applyTheme("") }
@@ -84,4 +85,5 @@ func applyTheme(id string) {
 	boxStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(t.Accent).Padding(1, 2)
 	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(t.Accent)
 	labelFocusStyle = labelStyle.Foreground(t.Accent).Bold(true)
+	folderStyle = lipgloss.NewStyle().Foreground(t.Accent).Bold(true)
 }

@@ -194,14 +194,13 @@ func TestTunnelForm(t *testing.T) {
 	out, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
 	m = out.(Model)
 	m = typeText(m, "db")
-	m = key(m, tea.KeyDown) // via host
-	m = key(m, tea.KeyRight)
 	m = key(m, tea.KeyDown) // type
-	m = key(m, tea.KeyDown) // bind
-	m = key(m, tea.KeyDown) // listen
+	m = key(m, tea.KeyDown) // through server
+	m = key(m, tea.KeyRight)
+	m = key(m, tea.KeyDown) // local port
 	m = typeText(m, "15432")
-	m = key(m, tea.KeyDown) // target host
-	m = key(m, tea.KeyDown) // target port
+	m = key(m, tea.KeyDown) // service host
+	m = key(m, tea.KeyDown) // service port
 	m = typeText(m, "5432")
 	m = key(m, tea.KeyCtrlS)
 	if m.screen != screenMain || len(m.cfg.Tunnels) != 1 {
@@ -232,8 +231,8 @@ func TestHostColumnsFit(t *testing.T) {
 		if !strings.Contains(header, "LAST IP") || !strings.Contains(header, "LAST USED") {
 			t.Errorf("width %d: header %q misses columns", w, header)
 		}
-		if !strings.Contains(rows[0], "172.16.32.40") || !strings.Contains(rows[0], "5m ago") {
-			t.Errorf("width %d: row %q misses last IP / last used", w, rows[0])
+		if !strings.Contains(rows[0].text, "172.16.32.40") || !strings.Contains(rows[0].text, "5m ago") {
+			t.Errorf("width %d: row %q misses last IP / last used", w, rows[0].text)
 		}
 	}
 }
@@ -360,5 +359,131 @@ func TestThemePreviewSaveCancel(t *testing.T) {
 	m = key(m, tea.KeyCtrlS)
 	if m.cfg.Settings.Theme != "amber" {
 		t.Fatal("saving update settings lost the theme")
+	}
+}
+
+func press(m Model, k string) Model {
+	out, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+	return out.(Model)
+}
+
+func rowTexts(m Model) []string {
+	rows, _, _ := m.rows()
+	var out []string
+	for _, r := range rows {
+		out = append(out, strings.TrimSpace(r.text))
+	}
+	return out
+}
+
+func TestFolders(t *testing.T) {
+	m := testModel(t) // hosts alpha (profile work), beta (port 2222)
+	m.cfg.UpsertHost(config.Host{ID: "h3", Name: "gamma", Address: "10.0.0.3"})
+
+	// N creates a folder; a on it adds a host straight into it
+	m = press(m, "N")
+	m = typeText(m, "production")
+	m = key(m, tea.KeyEnter)
+	if name, ok := m.selectedFolder(); !ok || name != "production" {
+		t.Fatalf("new folder not selected: %v %q", ok, name)
+	}
+	m = press(m, "a")
+	if m.form.get("folder") != "production" {
+		t.Fatalf("add in folder: folder = %q", m.form.get("folder"))
+	}
+	m = typeText(m, "db1")
+	m = key(m, tea.KeyDown)
+	m = typeText(m, "db1.example.com")
+	m = key(m, tea.KeyCtrlS)
+	// move beta into the folder through its edit form
+	m.selectIndex(tabHosts, 1) // beta
+	m = press(m, "e")
+	for m.form.focused().key != "folder" {
+		m = key(m, tea.KeyDown)
+	}
+	m = key(m, tea.KeyRight)
+	m = key(m, tea.KeyCtrlS)
+	if m.cfg.HostByName("beta").Folder != "production" {
+		t.Fatal("beta not moved into the folder")
+	}
+
+	rows := rowTexts(m)
+	if len(rows) != 5 || !strings.HasPrefix(rows[0], "▾ production") || !strings.Contains(rows[0], "2 hosts") {
+		t.Fatalf("rows: %q", rows)
+	}
+
+	// search by folder name lists the whole folder
+	m.query[tabHosts] = "product"
+	rows = rowTexts(m)
+	if len(rows) != 3 || !strings.Contains(rows[0], "production") {
+		t.Fatalf("folder search: %q", rows)
+	}
+	// folder + host words narrows inside the folder
+	m.query[tabHosts] = "prod db1"
+	rows = rowTexts(m)
+	if len(rows) != 2 || !strings.Contains(rows[0], "1 of 2 hosts") || !strings.HasPrefix(rows[1], "db1") {
+		t.Fatalf("narrow search: %q", rows)
+	}
+	// host search still finds hosts outside folders
+	m.query[tabHosts] = "gamma"
+	if rows = rowTexts(m); len(rows) != 1 || !strings.HasPrefix(rows[0], "gamma") {
+		t.Fatalf("host search: %q", rows)
+	}
+	m.query[tabHosts] = ""
+
+	// Enter on a folder closes it
+	m.selectFolder(tabHosts, "production")
+	m = key(m, tea.KeyEnter)
+	if rows = rowTexts(m); len(rows) != 3 || !strings.HasPrefix(rows[0], "▸ production") {
+		t.Fatalf("collapsed: %q", rows)
+	}
+	m = key(m, tea.KeyEnter)
+
+	// rename moves the members along
+	m = press(m, "e")
+	m.form.field("name").input.SetValue("prod")
+	m = key(m, tea.KeyEnter)
+	if m.cfg.HostByName("db1").Folder != "prod" || m.cfg.FolderExists("production") {
+		t.Fatal("rename did not move hosts")
+	}
+
+	// deleting the folder keeps its hosts
+	m.selectFolder(tabHosts, "prod")
+	m = press(m, "d")
+	m = press(m, "y")
+	if m.cfg.FolderExists("prod") || m.cfg.HostByName("db1") == nil || m.cfg.HostByName("db1").Folder != "" {
+		t.Fatal("delete folder lost hosts or kept the folder")
+	}
+	reloaded, _ := config.Load()
+	if len(reloaded.Hosts) != 4 || len(reloaded.Folders) != 0 {
+		t.Fatalf("saved config: %d hosts, folders %v", len(reloaded.Hosts), reloaded.Folders)
+	}
+}
+
+func TestTunnelFormAdaptsToType(t *testing.T) {
+	m := testModel(t)
+	m = key(m, tea.KeyRight) // Tunnels
+	m = press(m, "a")
+	f := m.form
+	if f.field("listen").labelIn(f) != "Local port" || !f.shown(4) {
+		t.Fatal("local tunnel labels")
+	}
+	f.field("type").cycle(1) // remote
+	if f.field("listen").labelIn(f) != "Port on server" {
+		t.Fatalf("remote label %q", f.field("listen").labelIn(f))
+	}
+	f.field("type").cycle(1) // SOCKS
+	if f.shown(4) || f.shown(5) {
+		t.Fatal("service host/port should be hidden for SOCKS")
+	}
+	f.field("listen").input.SetValue("1080")
+	if p := strings.Join(strings.Fields(f.preview(f)), " "); !strings.Contains(p, "-D 127.0.0.1:1080 --") {
+		t.Fatalf("preview %q", p)
+	}
+	// moving down skips the hidden fields
+	f.setFocus(3)
+	f.moveFocus(1)
+	if f.focused().key != "bind" {
+		t.Fatalf("focus on %q", f.focused().key)
 	}
 }

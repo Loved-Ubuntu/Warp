@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -32,8 +33,53 @@ func (m *Model) profileChoices() ([]string, []string) {
 	return labels, values
 }
 
-func (m *Model) openHostForm(existing *config.Host) {
-	h := config.Host{ID: config.NewID()}
+// folderChoices lists "(none)" and every folder for a Folder field.
+func (m *Model) folderChoices() ([]string, []string) {
+	labels, values := []string{"(none)"}, []string{""}
+	for _, f := range m.cfg.FolderNames() {
+		labels = append(labels, f)
+		values = append(values, f)
+	}
+	return labels, values
+}
+
+func (m *Model) folderField(current string) *field {
+	labels, values := m.folderChoices()
+	return choiceField("folder", "Folder", "←/→ to choose · make folders with N in the list", labels, values, current)
+}
+
+// openFolderForm creates a folder, or renames one when old is set.
+func (m *Model) openFolderForm(old string) {
+	title := "New folder"
+	if old != "" {
+		title = "Rename folder: " + old
+	}
+	f := newForm(title, []*field{
+		textField("name", "Name", old, "e.g. production, customers, homelab"),
+	}, func(m *Model, f *form) error {
+		var name string
+		var err error
+		if old == "" {
+			name, err = m.cfg.AddFolder(f.get("name"))
+		} else {
+			name, err = m.cfg.RenameFolder(old, f.get("name"))
+		}
+		if err != nil {
+			return err
+		}
+		delete(m.collapsed[m.tab], old)
+		m.selectFolder(m.tab, name)
+		if old == "" {
+			m.setStatus("Folder "+name+" created: press a on it to add to it, or pick it as Folder in a form", false)
+		}
+		return nil
+	})
+	f.intro = "Folders group hosts and tunnels. The same folders are used on both tabs."
+	m.openForm(f)
+}
+
+func (m *Model) openHostForm(existing *config.Host, folder string) {
+	h := config.Host{ID: config.NewID(), Folder: folder}
 	title := "New host"
 	if existing != nil {
 		h = *existing
@@ -53,6 +99,7 @@ func (m *Model) openHostForm(existing *config.Host) {
 		keyPathField("key", "SSH key", h.KeyPath, "overrides the profile · ctrl+o or Browse to pick a file"),
 		savedPasswordField("password", "Password", h.Secret != "" || h.LegacyPassword != "", "overrides the profile · "+passwordHint),
 		textField("extra", "Extra ssh args", h.ExtraArgs, "e.g. -A -J bastion"),
+		m.folderField(h.Folder),
 	}
 	m.openForm(newForm(title, fields, func(m *Model, f *form) error {
 		h.Name = f.get("name")
@@ -83,6 +130,7 @@ func (m *Model) openHostForm(existing *config.Host) {
 		}
 		h.Secret, h.LegacyPassword = secret, legacy
 		h.ExtraArgs = f.get("extra")
+		h.Folder = f.get("folder")
 		m.cfg.UpsertHost(h)
 		for i := range m.cfg.Hosts {
 			if m.cfg.Hosts[i].ID == h.ID {
@@ -142,8 +190,8 @@ func parsePort(s string, required bool, what string) (int, error) {
 	return n, nil
 }
 
-func (m *Model) openTunnelForm(existing *config.Tunnel) {
-	t := config.Tunnel{ID: config.NewID(), Type: config.TunnelLocal, BindAddr: "127.0.0.1", TargetHost: "localhost"}
+func (m *Model) openTunnelForm(existing *config.Tunnel, folder string) {
+	t := config.Tunnel{ID: config.NewID(), Type: config.TunnelLocal, BindAddr: "127.0.0.1", TargetHost: "localhost", Folder: folder}
 	title := "New tunnel"
 	if existing != nil {
 		t = *existing
@@ -164,39 +212,82 @@ func (m *Model) openTunnelForm(existing *config.Tunnel) {
 		}
 		return strconv.Itoa(n)
 	}
+	kind := func(f *form) string { return f.get("type") }
+	byKind := func(local, remote, socks string) func(f *form) string {
+		return func(f *form) string {
+			switch kind(f) {
+			case config.TunnelRemote:
+				return remote
+			case config.TunnelDynamic:
+				return socks
+			}
+			return local
+		}
+	}
+	notSocks := func(f *form) bool { return kind(f) != config.TunnelDynamic }
+
+	typeField := choiceField("type", "Type", "",
+		[]string{"To the server   (-L)", "To this computer (-R)", "SOCKS proxy     (-D)"},
+		[]string{config.TunnelLocal, config.TunnelRemote, config.TunnelDynamic}, t.Type)
+	typeField.hintFn = byKind(
+		"use a service on (or behind) the server as if it ran on this computer",
+		"let the server use a service that runs on (or near) this computer",
+		"a proxy on this computer: apps that use it go out through the server")
+	listen := textField("listen", "Port", port(t.ListenPort), "")
+	listen.labelFn = byKind("Local port", "Port on server", "Local port")
+	listen.hintFn = byKind("the port to open on this computer, e.g. 15432",
+		"the port to open on the server, e.g. 8080",
+		"where the SOCKS proxy listens on this computer, e.g. 1080")
+	thost := textField("thost", "Service host", t.TargetHost, "")
+	thost.hintFn = byKind("where the server sends connections; localhost = the server itself",
+		"where this computer sends connections; localhost = this computer", "")
+	thost.showFn = notSocks
+	tport := textField("tport", "Service port", port(t.TargetPort), "")
+	tport.hintFn = byKind("the port of that service, e.g. 5432 for PostgreSQL",
+		"the port of that service, e.g. 3000", "")
+	tport.showFn = notSocks
+	bind := textField("bind", "Listen on", t.BindAddr, "")
+	bind.hintFn = byKind("127.0.0.1 = only this computer (safest) · 0.0.0.0 = your whole network",
+		"on the server: 127.0.0.1 = only the server itself (safest)",
+		"127.0.0.1 = only this computer (safest) · 0.0.0.0 = your whole network")
+
 	fields := []*field{
 		textField("name", "Name", t.Name, "e.g. postgres-prod"),
-		choiceField("host", "Via host", "the ssh server the tunnel goes through (←/→ to change)", hostLabels, hostIDs, t.HostID),
-		choiceField("type", "Type", "←/→ to change",
-			[]string{"Local   -L  local port → target (via host)", "Remote  -R  port on host → target (from here)", "Dynamic -D  local SOCKS proxy"},
-			[]string{config.TunnelLocal, config.TunnelRemote, config.TunnelDynamic}, t.Type),
-		textField("bind", "Bind address", t.BindAddr, "where the port listens; 127.0.0.1 = this machine only (Remote: on the host)"),
-		textField("listen", "Listen port", port(t.ListenPort), "the port that gets opened"),
-		textField("thost", "Target host", t.TargetHost, "where connections go (Local: as seen from the host; Remote: from here). Unused for Dynamic"),
-		textField("tport", "Target port", port(t.TargetPort), "unused for Dynamic"),
+		typeField,
+		choiceField("host", "Through server", "the ssh server the tunnel goes through (←/→ to change)", hostLabels, hostIDs, t.HostID),
+		listen, thost, tport, bind,
+		m.folderField(t.Folder),
+	}
+	// fromForm reads the fields into a tunnel (without validating).
+	fromForm := func(f *form) config.Tunnel {
+		c := t
+		c.Name, c.Type, c.HostID = f.get("name"), f.get("type"), f.get("host")
+		c.BindAddr, c.TargetHost, c.Folder = f.get("bind"), f.get("thost"), f.get("folder")
+		c.ListenPort, _ = strconv.Atoi(f.get("listen"))
+		c.TargetPort, _ = strconv.Atoi(f.get("tport"))
+		if c.Type == config.TunnelDynamic {
+			c.TargetPort = 0
+		}
+		return c
 	}
 	wasRunning := m.running[t.ID]
-	m.openForm(newForm(title, fields, func(m *Model, f *form) error {
-		t.Name = f.get("name")
-		if t.Name == "" {
+	f := newForm(title, fields, func(m *Model, f *form) error {
+		c := fromForm(f)
+		if c.Name == "" {
 			return errors.New("name is required")
 		}
-		if other := m.cfg.TunnelByName(t.Name); other != nil && other.ID != t.ID {
-			return fmt.Errorf("a tunnel named %q already exists", t.Name)
+		if other := m.cfg.TunnelByName(c.Name); other != nil && other.ID != c.ID {
+			return fmt.Errorf("a tunnel named %q already exists", c.Name)
 		}
-		t.HostID = f.get("host")
-		t.Type = f.get("type")
-		t.BindAddr = f.get("bind")
-		var err error
-		if t.ListenPort, err = parsePort(f.get("listen"), true, "listen port"); err != nil {
+		if _, err := parsePort(f.get("listen"), true, listen.labelIn(f)); err != nil {
 			return err
 		}
-		t.TargetHost = f.get("thost")
-		if t.Type == config.TunnelDynamic {
-			t.TargetPort = 0
-		} else if t.TargetPort, err = parsePort(f.get("tport"), true, "target port"); err != nil {
-			return err
+		if c.Type != config.TunnelDynamic {
+			if _, err := parsePort(f.get("tport"), true, "service port"); err != nil {
+				return err
+			}
 		}
+		t = c
 		m.cfg.UpsertTunnel(t)
 		for i := range m.cfg.Tunnels {
 			if m.cfg.Tunnels[i].ID == t.ID {
@@ -207,7 +298,44 @@ func (m *Model) openTunnelForm(existing *config.Tunnel) {
 			m.setStatus("Saved. The tunnel is still running with the old settings: stop and start it to apply.", false)
 		}
 		return nil
-	}))
+	})
+	f.preview = func(f *form) string {
+		c := fromForm(f)
+		opens, goes := m.tunnelEnds(c)
+		route := "Route:   " + opens + "  →  " + goes
+		if c.ListenPort == 0 || (c.Type != config.TunnelDynamic && c.TargetPort == 0) {
+			return dimStyle.Render(route + "\n(fill in the ports to see the ssh command)")
+		}
+		line, err := sshx.TunnelCommandLine(m.cfg, c)
+		if err != nil {
+			line = err.Error()
+		}
+		// wrap on spaces only: a generic wrapper would split "--" or "-L" across lines
+		cmd := strings.Join(wrapWords(line, 16+inputWidth+12-9), "\n         ")
+		return titleStyle.Render("Route:   ") + opens + "  →  " + goes + "\n" + titleStyle.Render("Command: ") + dimStyle.Render(cmd)
+	}
+	m.openForm(f)
+}
+
+// wrapWords breaks s into lines of at most width runes, only at spaces.
+func wrapWords(s string, width int) []string {
+	var lines []string
+	line := ""
+	for _, w := range strings.Fields(s) {
+		switch {
+		case line == "":
+			line = w
+		case len([]rune(line))+1+len([]rune(w)) <= width:
+			line += " " + w
+		default:
+			lines = append(lines, line)
+			line = w
+		}
+	}
+	if line != "" {
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 func (m *Model) openSettingsForm() {
