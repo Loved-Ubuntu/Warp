@@ -10,6 +10,7 @@ Use the arrow keys and Enter, or click around with the mouse.
 - Copy the exact ssh command of a host or tunnel (`c`)
 - Search with Ctrl+R, last used time and last resolved IP per host
 - Saved passwords are encrypted with a master password
+- Encrypted export and import of the whole config (to back up or move machines)
 
 ## Install
 
@@ -57,6 +58,8 @@ warp                      open the menu
 warp <host>               ssh to a saved host
 warp sftp <host>          file manager for a host
 warp cmd <name>           print the ssh command for a host or tunnel
+warp export <file>        save everything to an encrypted file (--no-keys: without SSH keys)
+warp import <file>        load an export, adding what is missing (--replace: replace all)
 warp tunnel list|start|stop <name>
 warp update [--source]    update to the latest release (or rebuild from source)
 ```

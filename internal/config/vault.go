@@ -276,3 +276,70 @@ func (c *Config) HostPassword(h Host) (string, error) {
 	}
 	return "", nil
 }
+
+// ErrWrongPassword means a password did not open data sealed with SealWithPassword.
+var ErrWrongPassword = errors.New("wrong password, or the file is damaged")
+
+// Sealed is data encrypted with a password of its own (used for exports).
+type Sealed struct {
+	Salt      string `json:"salt"`
+	Time      uint32 `json:"time"`
+	MemoryKiB uint32 `json:"memory_kib"`
+	Threads   uint8  `json:"threads"`
+	Data      string `json:"data"`
+}
+
+// SealWithPassword encrypts plain with a key derived from password (Argon2id + XChaCha20-Poly1305).
+func SealWithPassword(password string, plain []byte) (Sealed, error) {
+	if len(password) < 8 {
+		return Sealed{}, errors.New("use at least 8 characters for the password")
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return Sealed{}, err
+	}
+	v := &Vault{Salt: base64.StdEncoding.EncodeToString(salt), Time: 3, MemoryKiB: 64 * 1024, Threads: 4}
+	key, err := v.derive(password)
+	if err != nil {
+		return Sealed{}, err
+	}
+	data, err := seal(key, string(plain))
+	if err != nil {
+		return Sealed{}, err
+	}
+	return Sealed{Salt: v.Salt, Time: v.Time, MemoryKiB: v.MemoryKiB, Threads: v.Threads, Data: data}, nil
+}
+
+// OpenWithPassword decrypts data sealed with SealWithPassword.
+func OpenWithPassword(s Sealed, password string) ([]byte, error) {
+	// The parameters come from the file: refuse values that would make
+	// opening a crafted file take minutes or gigabytes.
+	if s.Time == 0 || s.Time > 10 || s.MemoryKiB == 0 || s.MemoryKiB > 1<<20 || s.Threads == 0 || s.Threads > 16 {
+		return nil, errors.New("unsupported encryption parameters in the file")
+	}
+	v := &Vault{Salt: s.Salt, Time: s.Time, MemoryKiB: s.MemoryKiB, Threads: s.Threads}
+	key, err := v.derive(password)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := open(key, s.Data)
+	if err != nil {
+		return nil, ErrWrongPassword
+	}
+	return []byte(plain), nil
+}
+
+// HasSecrets reports whether any saved password is encrypted (exporting needs the master password).
+func (c *Config) HasSecrets() bool {
+	for _, h := range c.Hosts {
+		if h.Secret != "" {
+			return true
+		}
+	}
+	for _, p := range c.Profiles {
+		if p.Secret != "" {
+			return true
+		}
+	}
+	return false
+}

@@ -397,7 +397,7 @@ func (m Model) updateForm(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch res {
 	case formBrowse:
 		if fl := m.form.focused(); fl != nil {
-			m.picker = newPicker(fl.input.Value())
+			m.picker = newPicker(fl.input.Value(), fl.pickAny)
 			m.picker.move(0, m.pickerHeight())
 			m.screen = screenPicker
 		}
@@ -425,7 +425,11 @@ func (m *Model) submitForm() tea.Cmd {
 				m.form, m.screen = f, screenForm
 				return nil
 			}
-			return m.requestUnlock("Saving this password needs your master password.", func(m *Model) tea.Cmd {
+			reason := f.lockedReason
+			if reason == "" {
+				reason = "Saving this password needs your master password."
+			}
+			return m.requestUnlock(reason, func(m *Model) tea.Cmd {
 				back(m)
 				return m.submitForm()
 			}, back)

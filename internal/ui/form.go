@@ -35,6 +35,7 @@ type field struct {
 	choice           int
 	saved            bool // password field: a password is already saved (never shown)
 	clear            bool // password field: remove the saved password on save
+	pickAny          bool // path field: Browse picks any file, not just keys
 
 	// Optional: label, hint and visibility that depend on other fields.
 	labelFn func(f *form) string
@@ -99,6 +100,13 @@ func keyPathField(key, label, value, hint string) *field {
 	return f
 }
 
+// fileField is a path with a Browse button that picks any file.
+func fileField(key, label, value, hint string) *field {
+	f := keyPathField(key, label, value, hint)
+	f.pickAny = true
+	return f
+}
+
 func choiceField(key, label, hint string, options, values []string, current string) *field {
 	f := &field{key: key, label: label, hint: hint, kind: fieldChoice, options: options, values: values}
 	for i, v := range values {
@@ -141,6 +149,8 @@ type form struct {
 	onChange func(f *form)
 	// preview, when set, is drawn under the fields and redrawn on every edit.
 	preview func(f *form) string
+	// lockedReason is shown when saving needs the master password first.
+	lockedReason string
 }
 
 // shown reports whether field i is currently visible.

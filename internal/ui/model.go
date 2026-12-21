@@ -59,6 +59,8 @@ const (
 	actEditSettings
 	actMaster
 	actTheme
+	actExport
+	actImport
 	actAbout
 )
 
@@ -67,6 +69,8 @@ var settingsItems = []struct{ title, desc string }{
 	{"Update settings", "repository URL, branch and source directory"},
 	{"Master password", "create or change the password that encrypts saved passwords"},
 	{"Theme", "colour scheme"},
+	{"Export config", "save everything to an encrypted file"},
+	{"Import config", "load an encrypted export (merge or replace)"},
 	{"About", "version, file locations and security notes"},
 }
 
@@ -961,6 +965,10 @@ func (m Model) activate() (tea.Model, tea.Cmd) {
 			return m, m.openMasterPasswordForm()
 		case actTheme:
 			m.openThemeForm()
+		case actExport:
+			m.openExportForm()
+		case actImport:
+			m.openImportForm()
 		case actAbout:
 			m.screen = screenOutput
 			m.output = outputView{title: "About Warp", body: fmt.Sprintf(

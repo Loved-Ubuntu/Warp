@@ -34,6 +34,7 @@ type picker struct {
 	cursor     int
 	offset     int
 	showHidden bool
+	anyFile    bool // choosing any file (an export), not a private key
 	warn       string
 	confirm    string // path that needs a second Enter because it isn't a key
 }
@@ -46,14 +47,14 @@ const (
 	pickCancel
 )
 
-// newPicker opens in the folder of the current value, else ~/.ssh, else home.
-func newPicker(current string) *picker {
+// newPicker opens in the folder of the current value, else ~/.ssh (keys) or home.
+func newPicker(current string, anyFile bool) *picker {
 	home, _ := os.UserHomeDir()
 	dir := home
-	if st, err := os.Stat(filepath.Join(home, ".ssh")); err == nil && st.IsDir() {
+	if st, err := os.Stat(filepath.Join(home, ".ssh")); err == nil && st.IsDir() && !anyFile {
 		dir = filepath.Join(home, ".ssh")
 	}
-	p := &picker{dir: dir}
+	p := &picker{dir: dir, anyFile: anyFile}
 	sel := ""
 	if current != "" {
 		c := config.ExpandHome(current)
@@ -107,7 +108,11 @@ func (p *picker) load(selectName string) {
 	p.entries = append(p.entries, files...)
 
 	for i, e := range p.entries {
-		if (selectName != "" && e.name == selectName) || (selectName == "" && e.key) {
+		preferred := e.key
+		if p.anyFile {
+			preferred = strings.HasSuffix(e.name, ".warp")
+		}
+		if (selectName != "" && e.name == selectName) || (selectName == "" && preferred) {
 			p.cursor = i
 			break
 		}
@@ -166,7 +171,7 @@ func (p *picker) open(height int) (string, bool) {
 		return "", false
 	}
 	full := filepath.Join(p.dir, e.name)
-	if !e.key && p.confirm != full {
+	if !e.key && !p.anyFile && p.confirm != full {
 		p.confirm = full
 		if e.public {
 			p.warn = e.name + " is a public key; ssh needs the private key. Enter again to use it anyway."
@@ -281,7 +286,11 @@ func (p *picker) view(width, height int) string {
 		w = 30
 	}
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Select private key") + "\n")
+	title := "Select private key"
+	if p.anyFile {
+		title = "Select file"
+	}
+	b.WriteString(titleStyle.Render(title) + "\n")
 	b.WriteString(dimStyle.Render(truncate(safe.Line(compactHome(p.dir)), w)) + "\n\n")
 
 	lines := 0

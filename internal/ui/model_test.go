@@ -542,3 +542,52 @@ func TestThemesAreComplete(t *testing.T) {
 		t.Error("unknown theme should fall back to the default")
 	}
 }
+
+func TestExportImportForms(t *testing.T) {
+	m := testModel(t)
+	if err := m.cfg.CreateVault("mastermaster"); err != nil {
+		t.Fatal(err)
+	}
+	enc, _ := m.cfg.Encrypt("pw-alpha")
+	m.cfg.Hosts[0].Secret = enc
+	m.cfg.Save()
+	locked, _ := config.Load() // as after a restart: locked
+	m.cfg = locked
+	file := filepath.Join(t.TempDir(), "backup.warp")
+
+	m.openExportForm()
+	m.form.field("file").input.SetValue(file)
+	m.form.field("pw").input.SetValue("export-pass")
+	m.form.field("pw2").input.SetValue("export-pass")
+	m = key(m, tea.KeyCtrlS)
+	if m.form == nil || m.form.title != "Unlock saved passwords" {
+		t.Fatal("export of saved passwords should ask for the master password")
+	}
+	m = typeText(m, "mastermaster")
+	m = key(m, tea.KeyEnter)
+	if _, err := os.Stat(file); err != nil || !strings.Contains(m.status, "Exported 2 hosts") {
+		t.Fatalf("export: %v, status %q", err, m.status)
+	}
+
+	// import into another, empty machine: creates a master password
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	other, _ := config.Load()
+	m.cfg = other
+	m.openImportForm()
+	m.form.field("file").input.SetValue(file)
+	m.form.field("pw").input.SetValue("export-pass")
+	m = key(m, tea.KeyCtrlS)
+	if m.form == nil || m.form.title != "Create a master password" {
+		t.Fatalf("import with passwords should set up a master password, got %+v", m.form)
+	}
+	m = typeText(m, "othermaster")
+	m = key(m, tea.KeyDown)
+	m = typeText(m, "othermaster")
+	m = key(m, tea.KeyEnter)
+	if len(m.cfg.Hosts) != 2 || !strings.Contains(m.status, "Imported 2 hosts") {
+		t.Fatalf("import: %d hosts, status %q", len(m.cfg.Hosts), m.status)
+	}
+	if pw, _ := m.cfg.HostPassword(*m.cfg.HostByName("alpha")); pw != "pw-alpha" {
+		t.Fatalf("imported password = %q", pw)
+	}
+}

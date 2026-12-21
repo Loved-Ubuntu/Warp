@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 
+	"github.com/Loved-Ubuntu/Warp/internal/backup"
 	"github.com/Loved-Ubuntu/Warp/internal/config"
 	"github.com/Loved-Ubuntu/Warp/internal/sshx"
 	"github.com/Loved-Ubuntu/Warp/internal/tunnel"
@@ -30,6 +32,8 @@ Usage:
   warp sftp <host>  open the two-panel file manager for a host
   warp cmd <name>   print the ssh command for a host or tunnel
   warp list         list saved hosts
+  warp export <file> [--no-keys]    save everything to an encrypted file
+  warp import <file> [--replace]    load an export (merge, or replace)
   warp tunnel list            list tunnels and whether they run
   warp tunnel start <name>    start a tunnel in the background
   warp tunnel stop <name>     stop a tunnel
@@ -98,6 +102,10 @@ func main() {
 				fail(err)
 			}
 			fmt.Println(line)
+		case "export":
+			exportCmd(cfg, os.Args[2:])
+		case "import":
+			importCmd(cfg, os.Args[2:])
 		case "tunnel", "tunnels":
 			tunnelCmd(cfg, os.Args[2:])
 		case "update":
@@ -191,27 +199,139 @@ func tunnelCmd(cfg *config.Config, args []string) {
 
 // unlockForCLI asks for the master password on the terminal when h has an encrypted password.
 func unlockForCLI(cfg *config.Config, h config.Host) {
-	if !cfg.NeedsUnlock(h) {
+	if cfg.NeedsUnlock(h) {
+		unlockMaster(cfg)
+	}
+}
+
+// readSecret reads a password from the terminal without echoing it.
+func readSecret(prompt string) string {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		fail(errors.New("a password is needed: run this in a terminal"))
+	}
+	fmt.Fprint(os.Stderr, prompt)
+	pw, err := term.ReadPassword(int(os.Stdin.Fd()))
+	fmt.Fprintln(os.Stderr)
+	if err != nil {
+		fail(err)
+	}
+	return string(pw)
+}
+
+// newSecret asks for a new password twice.
+func newSecret(prompt string) string {
+	pw := readSecret(prompt + ": ")
+	if pw != readSecret("Repeat: ") {
+		fail(errors.New("the two passwords do not match"))
+	}
+	return pw
+}
+
+// unlockMaster unlocks saved passwords, creating a master password if there is none yet.
+func unlockMaster(cfg *config.Config) {
+	if cfg.Unlocked() {
 		return
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		fail(config.ErrLocked)
-	}
-	for attempt := 0; attempt < 3; attempt++ {
-		fmt.Fprint(os.Stderr, "Master password: ")
-		pw, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(os.Stderr)
-		if err != nil {
+	if !cfg.HasVault() {
+		fmt.Fprintln(os.Stderr, "Saved passwords are encrypted with a master password. Choose one (it cannot be recovered).")
+		if err := cfg.CreateVault(newSecret("New master password")); err != nil {
 			fail(err)
 		}
-		if err := cfg.Unlock(string(pw)); err == nil {
+		return
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		err := cfg.Unlock(readSecret("Master password: "))
+		if err == nil {
 			return
-		} else if !errors.Is(err, config.ErrWrongMaster) {
+		}
+		if !errors.Is(err, config.ErrWrongMaster) {
 			fail(err)
 		}
 		fmt.Fprintln(os.Stderr, "Wrong master password.")
 	}
 	fail(config.ErrWrongMaster)
+}
+
+func exportCmd(cfg *config.Config, args []string) {
+	file, keys := "", true
+	for _, a := range args {
+		switch {
+		case a == "--no-keys":
+			keys = false
+		case strings.HasPrefix(a, "-"):
+			fail(fmt.Errorf("unknown option %q", a))
+		default:
+			file = a
+		}
+	}
+	if file == "" {
+		fail(errors.New("usage: warp export <file> [--no-keys]"))
+	}
+	if cfg.HasSecrets() {
+		unlockMaster(cfg)
+	}
+	fmt.Fprintln(os.Stderr, "Choose a password for the export (needed to import it; it cannot be recovered).")
+	data, res, err := backup.Export(cfg, newSecret("Export password"), keys, version)
+	if err != nil {
+		fail(err)
+	}
+	if err := backup.WriteFile(file, data); err != nil {
+		fail(err)
+	}
+	fmt.Printf("Exported %s, %s, %s, %s and %s to %s\n", count(res.Hosts, "host"), count(res.Profiles, "profile"),
+		count(res.Tunnels, "tunnel"), count(res.Passwords, "password"), count(res.Keys, "key"), file)
+	if len(res.MissingKeys) > 0 {
+		fmt.Println("Key files not found (not exported):", strings.Join(res.MissingKeys, ", "))
+	}
+}
+
+func importCmd(cfg *config.Config, args []string) {
+	file, replace := "", false
+	for _, a := range args {
+		switch {
+		case a == "--replace":
+			replace = true
+		case strings.HasPrefix(a, "-"):
+			fail(fmt.Errorf("unknown option %q", a))
+		default:
+			file = a
+		}
+	}
+	if file == "" {
+		fail(errors.New("usage: warp import <file> [--replace]"))
+	}
+	b, err := backup.ReadFile(file, readSecret("Export password: "))
+	if err != nil {
+		fail(err)
+	}
+	if b.HasPasswords() {
+		unlockMaster(cfg)
+	}
+	res, err := backup.Apply(cfg, b, replace)
+	if err != nil {
+		fail(err)
+	}
+	if err := cfg.Save(); err != nil {
+		fail(err)
+	}
+	fmt.Printf("Imported %s, %s and %s", count(res.Hosts, "host"), count(res.Profiles, "profile"), count(res.Tunnels, "tunnel"))
+	if res.Skipped > 0 {
+		fmt.Printf(" (%d already here, kept)", res.Skipped)
+	}
+	fmt.Println()
+	if len(res.KeysWritten) > 0 {
+		fmt.Println("Keys restored:", strings.Join(res.KeysWritten, ", "))
+	}
+	if res.Backup != "" {
+		fmt.Println("Previous config saved as", res.Backup)
+	}
+}
+
+func count(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
 }
 
 func fail(err error) {
