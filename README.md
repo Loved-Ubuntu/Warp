@@ -62,7 +62,7 @@ warp update [--source]    update to the latest release (or rebuild from source)
 ```
 
 Main keys: `←/→` tabs, `Enter` open, `a`/`e`/`d` add/edit/delete, `f` SFTP,
-`c` copy ssh command, `N` new folder, `Ctrl+R` search, `q` quit. On a folder,
+`c` copy ssh command, `n` new folder, `Ctrl+R` search, `q` quit. On a folder,
 `Enter` opens or closes it, `e` renames and `d` deletes it (its hosts stay). In the file manager: `Tab` switch panel, `Space`
 mark, `F5` copy, `F6` rename, `F7` mkdir, `F8` delete, `F10` back.
 

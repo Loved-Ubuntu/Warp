@@ -487,3 +487,13 @@ func TestTunnelFormAdaptsToType(t *testing.T) {
 		t.Fatalf("focus on %q", f.focused().key)
 	}
 }
+
+func TestNOpensFolderForm(t *testing.T) {
+	for _, k := range []string{"n", "N"} {
+		m := testModel(t)
+		m = press(m, k)
+		if m.form == nil || m.form.title != "New folder" || len(m.form.fields) != 1 {
+			t.Fatalf("%s opened %+v", k, m.form)
+		}
+	}
+}

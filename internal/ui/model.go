@@ -747,9 +747,9 @@ func (m Model) updateMain(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "c":
 			return m.press("copy")
-		case "N":
+		case "n", "N":
 			return m.press("folder")
-		case "a", "n":
+		case "a":
 			return m.press("add")
 		case "e":
 			return m.press("edit")
@@ -805,16 +805,16 @@ func (m Model) buttons() []button {
 	switch m.tab {
 	case tabHosts, tabTunnels:
 		if _, ok := m.selectedFolder(); ok {
-			return []button{{"connect", "⏎ Open/close"}, {"add", "a Add here"}, {"folder", "N New folder"}, {"edit", "e Rename"}, {"delete", "d Delete folder"}}
+			return []button{{"connect", "⏎ Open/close"}, {"add", "a Add here"}, {"folder", "n New folder"}, {"edit", "e Rename"}, {"delete", "d Delete folder"}}
 		}
 		if m.tab == tabHosts {
-			return []button{{"connect", "⏎ Connect"}, {"sftp", "f SFTP"}, {"copy", "c Copy cmd"}, {"add", "a Add"}, {"folder", "N Folder"}, {"edit", "e Edit"}, {"delete", "d Delete"}}
+			return []button{{"connect", "⏎ Connect"}, {"sftp", "f SFTP"}, {"copy", "c Copy cmd"}, {"add", "a Add"}, {"folder", "n Folder"}, {"edit", "e Edit"}, {"delete", "d Delete"}}
 		}
 		label := "⏎ Start"
 		if t := m.selectedTunnel(); t != nil && m.running[t.ID] {
 			label = "⏎ Stop"
 		}
-		return []button{{"toggle", label}, {"copy", "c Copy cmd"}, {"add", "a Add"}, {"folder", "N Folder"}, {"edit", "e Edit"}, {"delete", "d Delete"}, {"log", "L Log"}}
+		return []button{{"toggle", label}, {"copy", "c Copy cmd"}, {"add", "a Add"}, {"folder", "n Folder"}, {"edit", "e Edit"}, {"delete", "d Delete"}, {"log", "L Log"}}
 	case tabProfiles:
 		return []button{{"add", "a Add"}, {"edit", "⏎ Edit"}, {"delete", "d Delete"}, {"quit", "q Quit"}}
 	default:
@@ -1439,7 +1439,7 @@ func (m Model) rows() ([]rowText, string, string) {
 			out = append(out, rowText{text: cols(indent(r, h.Name), nw, sshx.Destination(m.cfg, h), dw, prof, pw, lastIP, iw, ago(h.LastUsed, now), uw)})
 		}
 		return out, "  " + cols("NAME", nw, "DESTINATION", dw, "PROFILE", pw, "LAST IP", iw, "LAST USED", uw),
-			"No hosts yet. Press a (or click Add) to create one, or N for a folder."
+			"No hosts yet. Press a (or click Add) to create one, or n for a folder."
 	case tabTunnels:
 		ow := 24
 		for _, r := range list {
@@ -1459,7 +1459,7 @@ func (m Model) rows() ([]rowText, string, string) {
 			out = append(out, rowText{text: cols(indent(r, t.Name), 20, state, 8, tunnelKind(t), 13, opens, ow) + "→ " + goes})
 		}
 		return out, "  " + cols("NAME", 20, "STATE", 8, "TYPE", 13, "OPENS AT", ow) + "  GOES TO",
-			"No tunnels yet. Press a (or click Add) to create one, or N for a folder."
+			"No tunnels yet. Press a (or click Add) to create one, or n for a folder."
 	case tabProfiles:
 		for _, r := range list {
 			p := m.cfg.Profiles[r.idx]

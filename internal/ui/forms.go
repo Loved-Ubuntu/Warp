@@ -45,7 +45,7 @@ func (m *Model) folderChoices() ([]string, []string) {
 
 func (m *Model) folderField(current string) *field {
 	labels, values := m.folderChoices()
-	return choiceField("folder", "Folder", "←/→ to choose · make folders with N in the list", labels, values, current)
+	return choiceField("folder", "Folder", "←/→ to choose · make folders with n in the list", labels, values, current)
 }
 
 // openFolderForm creates a folder, or renames one when old is set.
