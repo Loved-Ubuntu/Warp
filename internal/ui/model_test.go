@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -589,5 +590,48 @@ func TestExportImportForms(t *testing.T) {
 	}
 	if pw, _ := m.cfg.HostPassword(*m.cfg.HostByName("alpha")); pw != "pw-alpha" {
 		t.Fatalf("imported password = %q", pw)
+	}
+}
+
+func TestTunnelFailureStaysVisible(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	m := testModel(t)
+	m.cfg.UpsertTunnel(config.Tunnel{ID: "t1", Name: "web", HostID: "h1", Type: config.TunnelLocal, ListenPort: 8080, TargetPort: 80})
+	m.cfg.UpsertTunnel(config.Tunnel{ID: "t2", Name: "zeta", HostID: "h1", Type: config.TunnelDynamic, ListenPort: 1080})
+	m = key(m, tea.KeyRight) // Tunnels, "web" selected
+
+	out, _ := m.Update(tunnelMsg{id: "t1", name: "web", start: true, err: errors.New("Connection timed out")})
+	m = out.(Model)
+	if rows := rowTexts(m); !strings.Contains(rows[0], "✗ failed") {
+		t.Fatalf("row: %q", rows[0])
+	}
+	m.setStatus("something else happened", false) // a later message...
+	if v := m.View(); !strings.Contains(v, "web failed: Connection timed out") {
+		t.Fatal("reason not shown while the failed tunnel is selected")
+	}
+	m = key(m, tea.KeyDown) // ...shows again when another tunnel is selected
+	if v := m.View(); !strings.Contains(v, "something else happened") {
+		t.Fatal("status of other tunnels hidden")
+	}
+
+	// a successful start clears it
+	out, _ = m.Update(tunnelMsg{id: "t1", name: "web", start: true})
+	m = out.(Model)
+	if _, ok := m.failed["t1"]; ok {
+		t.Fatal("failure not cleared by a successful start")
+	}
+
+	// a tunnel that was up and disappears without being stopped is a failure
+	m.running["t2"] = true
+	m.refreshTunnels() // no ssh process exists for t2
+	if !strings.HasPrefix(m.failed["t2"], "stopped unexpectedly") {
+		t.Fatalf("dropped tunnel: %q", m.failed["t2"])
+	}
+	// stopping on request is not a failure
+	m.running["t1"] = true
+	out, _ = m.Update(tunnelMsg{id: "t1", name: "web"})
+	m = out.(Model)
+	if _, ok := m.failed["t1"]; ok {
+		t.Fatal("a requested stop was marked as failed")
 	}
 }

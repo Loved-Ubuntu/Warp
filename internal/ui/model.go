@@ -96,8 +96,9 @@ type Model struct {
 
 	collapsed [tabCount]map[string]bool // folders closed in the list
 
-	running map[string]bool // tunnel id -> ssh process alive
-	busy    map[string]bool // tunnel id -> start/stop in progress
+	running map[string]bool   // tunnel id -> ssh process alive
+	failed  map[string]string // tunnel id -> why its last start failed or it stopped
+	busy    map[string]bool   // tunnel id -> start/stop in progress
 
 	form    *form
 	picker  *picker
@@ -158,7 +159,7 @@ func newModel(cfg *config.Config, version string) Model {
 	si.Placeholder = "name, folder, address, user…"
 	si.CharLimit = 100
 	applyTheme(cfg.Settings.Theme)
-	m := Model{cfg: cfg, version: version, search: si, running: map[string]bool{}, busy: map[string]bool{}}
+	m := Model{cfg: cfg, version: version, search: si, running: map[string]bool{}, busy: map[string]bool{}, failed: map[string]string{}}
 	for t := range m.collapsed {
 		m.collapsed[t] = map[string]bool{}
 	}
@@ -210,9 +211,18 @@ func refreshTick() tea.Cmd {
 	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return refreshMsg{} })
 }
 
+// refreshTunnels checks which tunnels run. One that was up and has stopped
+// without being asked to is marked as failed, with ssh's last words.
 func (m *Model) refreshTunnels() {
 	for _, t := range m.cfg.Tunnels {
 		_, ok := tunnel.Running(t.ID)
+		if m.running[t.ID] && !ok && !m.busy[t.ID] {
+			reason := tunnel.LastLogLine(t.ID)
+			if reason == "" {
+				reason = "ssh exited"
+			}
+			m.failed[t.ID] = "stopped unexpectedly: " + reason
+		}
 		m.running[t.ID] = ok
 	}
 }
@@ -536,9 +546,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tunnelMsg:
 		delete(m.busy, msg.id)
+		delete(m.failed, msg.id)
+		if !msg.start {
+			m.running[msg.id] = false // stopped on request: not a failure
+		}
 		m.refreshTunnels()
 		switch {
 		case msg.err != nil:
+			m.failed[msg.id] = msg.err.Error()
 			m.setStatus(fmt.Sprintf("Tunnel %s: %s", msg.name, msg.err), true)
 		case msg.start:
 			m.setStatus("Tunnel "+msg.name+" is up (it keeps running after you quit warp)", false)
@@ -1317,10 +1332,18 @@ func (m Model) mainView() string {
 	}
 
 	b.WriteString("\n")
-	if m.statusErr {
-		b.WriteString(errStyle.Render(truncate(m.status, m.width)))
+	status, isErr := m.status, m.statusErr
+	if m.tab == tabTunnels { // a selected failed tunnel keeps saying why
+		if t := m.selectedTunnel(); t != nil && !m.busy[t.ID] && !m.running[t.ID] {
+			if reason, ok := m.failed[t.ID]; ok {
+				status, isErr = safe.Line(t.Name+" failed: "+reason+" · L shows the ssh log"), true
+			}
+		}
+	}
+	if isErr {
+		b.WriteString(errStyle.Render(truncate(status, m.width)))
 	} else {
-		b.WriteString(okStyle.Render(truncate(m.status, m.width)))
+		b.WriteString(okStyle.Render(truncate(status, m.width)))
 	}
 	b.WriteString("\n")
 
@@ -1467,11 +1490,13 @@ func (m Model) rows() ([]rowText, string, string) {
 				state = "… wait"
 			case m.running[t.ID]:
 				state = "● on"
+			case m.failed[t.ID] != "":
+				state = "✗ failed"
 			}
 			opens, goes := m.tunnelEnds(t)
-			out = append(out, rowText{text: cols(indent(r, t.Name), 20, state, 8, tunnelKind(t), 13, opens, ow) + "→ " + goes})
+			out = append(out, rowText{text: cols(indent(r, t.Name), 20, state, 10, tunnelKind(t), 13, opens, ow) + "→ " + goes})
 		}
-		return out, "  " + cols("NAME", 20, "STATE", 8, "TYPE", 13, "OPENS AT", ow) + "  GOES TO",
+		return out, "  " + cols("NAME", 20, "STATE", 10, "TYPE", 13, "OPENS AT", ow) + "  GOES TO",
 			"No tunnels yet. Press a (or click Add) to create one, or n for a folder."
 	case tabProfiles:
 		for _, r := range list {
